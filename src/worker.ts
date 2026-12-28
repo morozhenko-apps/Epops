@@ -1,5 +1,7 @@
 import { AuthorizationError, OAuthProvider, type AuthRequest, type OAuthHelpers } from "@cloudflare/workers-oauth-provider"
 import { rpc, probe, type Settings } from "./transport.ts"
+import { realRpc } from "./real-subscription.ts"
+import { exactOwnerScope, PROBE_SUBJECT, MESSAGE_SUBJECT, verifiedMessageGrant, type MessageGrant } from "./message-scope.ts"
 import { BodyLimitError, boundedRequest } from "./bounded-body.ts"
 import { CHATGPT_REDIRECT, exactAuthorization, exactAuthorizationLocation } from "./oauth-contract.ts"
 
@@ -9,6 +11,8 @@ type Env = Settings & {
   ORIGIN: string
   REDIRECT_URI: string
   OWNER_KEY: string
+  REAL_MESSAGE_ENABLED?: string
+  REAL_STORAGE_KEY?: string
   PROBE_ADMISSION_LIMIT?: { limit(input: { key: string }): Promise<{ success: boolean }> }
 }
 const fail = (status:number) => new Response(null,{status,headers:{"Cache-Control":"no-store"}})
@@ -40,7 +44,8 @@ async function authorize(req:Request,env:Env) {
         return new Response(null,{status:302,headers:{Location:error.redirectTo!,"Cache-Control":"no-store"}})
       return fail(400)
     }
-    if(!exactAuthorization(auth,env.ORIGIN)) return fail(403)
+    const scope=exactOwnerScope(auth.scope,env.REAL_MESSAGE_ENABLED==="true")
+    if(!exactAuthorization(auth,env.ORIGIN)||!scope) return fail(403)
     const details = await oauth.describeConsent(auth)
     const consent = await oauth.beginConsent(auth)
     const escape = (s:string)=>s.replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";")
@@ -50,7 +55,7 @@ async function authorize(req:Request,env:Env) {
     return new Response(`<!doctype html><title>Epops access</title>
       <h1>Connect Epops to chatgpt.com?</h1>
       <p>Unverified client name: ${escape(details.clientName)}. Requested scopes: ${escape(details.scope.join(", "))}.</p>
-      <p>Allow synthetic event subscriptions and replies. Only continue if you initiated this connection.</p>
+      <p>${scope==="message"?"Allow private owner message subscriptions and replies.":"Allow synthetic event subscriptions and replies."} Only continue if you initiated this connection.</p>
       <form method="post"><input type="hidden" name="handle" value="${escape(consent.handle)}">
       <label>Owner key <input type="password" name="key" autocomplete="off"></label>
       <button name="decision" value="approve">Allow</button><button name="decision" value="deny">Deny</button></form>`,
@@ -65,15 +70,17 @@ async function authorize(req:Request,env:Env) {
     return new Response(null,{status:302,headers:denied.headers})
   }
   if(!matches(env,form.get("key"))) return fail(403)
-  const approved=await oauth.approveConsent(req,handle,{scope:["probe"]})
-  if(!exactAuthorization(approved.request,env.ORIGIN))return fail(403)
+  const approved=await oauth.approveConsent(req,handle)
+  const scope=exactOwnerScope(approved.request.scope,env.REAL_MESSAGE_ENABLED==="true")
+  if(!exactAuthorization(approved.request,env.ORIGIN)||!scope)return fail(403)
   const {redirectTo}=await oauth.completeAuthorization({request:approved.request,
-    userId:"owner",metadata:{},scope:approved.request.scope,props:{role:"owner"}})
+    userId:scope==="message"?MESSAGE_SUBJECT:PROBE_SUBJECT,metadata:{},scope:[scope],
+    props:scope==="message"?{role:"owner",scope:"message"}:{role:"owner"}})
   if(!exactAuthorizationLocation(redirectTo,env.ORIGIN,approved.request.state,"code"))return fail(403)
   approved.headers.set("Location",redirectTo)
   return new Response(null,{status:302,headers:approved.headers})
 }
-async function mcp(req:Request,env:Env) {
+async function mcp(req:Request,env:Env,grant?:MessageGrant) {
   if(req.method!=="POST") return fail(405)
   if(!req.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) return fail(415)
   const msg = await req.json<any>()
@@ -81,7 +88,7 @@ async function mcp(req:Request,env:Env) {
   if(msg.id===undefined) return msg.method.startsWith("notifications/")?fail(202):fail(400)
   const base={id:msg.id,jsonrpc:"2.0"}
   try {
-    return Response.json({...base,result:await rpc(env,msg.method,msg.params??{})})
+    return Response.json({...base,result:await (grant?realRpc(env,grant,msg.method,msg.params??{}):rpc(env,msg.method,msg.params??{}))})
   } catch(e) {
     const reason = e instanceof Error ? e.message : ""
     const error = reason==="callback" ? {code:-32015,message:"Callback verification failed",data:{reason:"challenge_failed"}} :
@@ -119,15 +126,23 @@ export default {
           if(!Array.isArray(redirects)||redirects.length!==1||redirects[0]!==env.REDIRECT_URI||
              clientMetadata.token_endpoint_auth_method!=="none") return {code:"invalid_client_metadata"}
         },
-        scopesSupported:["probe"],requiredScopes:["probe"],
+        scopesSupported:env.REAL_MESSAGE_ENABLED==="true"?["probe","message"]:["probe"],
+        ...(env.REAL_MESSAGE_ENABLED==="true"?{}:{requiredScopes:["probe"]}),
         resourceMetadata:{resource:env.ORIGIN+"/api",authorization_servers:[env.ORIGIN]},
         apiHandler:{async fetch(request,bindings,context){
-          const verified = context as unknown as {props?:{role:string},auth?:{scope:string[],audience:string,userId?:string}}
-          if(new URL(request.url).pathname!=="/api" || verified.props?.role!=="owner" ||
-            !verified.auth?.scope.includes("probe") || verified.auth.audience!==bindings.ORIGIN+"/api" ||
-            verified.auth.userId!=="owner") return fail(403)
+          const verified = context as unknown as {props?:{role:string,scope?:string},auth?:{scope:string[],audience:string,userId?:string,token?:string,clientId?:string}}
+          const scope=exactOwnerScope(verified.auth?.scope,bindings.REAL_MESSAGE_ENABLED==="true")
+          if(new URL(request.url).pathname!=="/api"||verified.props?.role!=="owner"||!scope||
+            verified.auth?.audience!==bindings.ORIGIN+"/api"||
+            verified.auth.userId!==(scope==="message"?MESSAGE_SUBJECT:PROBE_SUBJECT))return fail(403)
           const denied=await admission(bindings,"mcp")
-          if(denied) return denied
+          if(denied)return denied
+          if(scope==="message"){
+            if(verified.props.scope!=="message")return fail(403)
+            const grant=await verifiedMessageGrant(bindings.OAUTH_PROVIDER,verified.auth,bindings.ORIGIN)
+            if(!grant)return fail(403)
+            return mcp(await boundedRequest(request),bindings,grant)
+          }
           return mcp(await boundedRequest(request),bindings)
         }},
         defaultHandler:{async fetch(request,bindings){

@@ -53,6 +53,27 @@ keys across retries. Expire sensitive payloads after completion or a bounded tim
 Use [OpenAI MCP Events](https://developers.openai.com/plugins/build/mcp-events)
 and [OAuth](https://developers.openai.com/plugins/build/auth). Bind the authenticated
 principal to the owner. Implement events/list, events/subscribe and events/unsubscribe.
+OAuth admits exactly one explicit scope: the existing synthetic `probe` or
+the separately consented `message`. The real scope is default OFF and requires
+the explicit real-message configuration. Consent grants only the exact stored
+request; no implicit upgrade, mixed scope or fallback. Existing synthetic grants
+keep their original subject. Real grants use a distinct internal owner subject
+so the provider's same-client reauthorization cannot replace the probe grant.
+Both retain the exact RFC 9207 issuer, resource, redirect and S256 requirements.
+
+Real subscriptions use one independent D1 slot, exact verified grant/client
+binding, a dedicated real storage key and purpose-bound ciphertext. A challenge
+reservation exists before the outgoing verification; unsubscribe or a competing
+claim invalidates completion. A failed renewal leaves the existing confirmed
+subscription unchanged. Another active grant cannot silently take over the slot.
+Only the exact message grant may subscribe, renew or unsubscribe; a probe grant
+cannot read or reply to a real request. Recheck the provider's grant summary,
+client existence, expiry, exact scope and resource before verification and before
+activating its receipt. Background sending will require the same check. Provider
+KV is eventually consistent: this does not prove instantaneous revocation across
+regions or treat revocation of a single access token as revocation of its whole
+grant. Background delivery and the real reply sender are not mounted by this
+scope/subscription source change. No real grant is provisioned in this change.
 Verify signed callback challenges before activation. Encrypt per-subscription secrets.
 Require HTTPS, disallow redirects and nonpublic destinations. For the owner-approved single-Worker architecture, use exact reviewed callback
 origin, bounded public DNS precheck before each native fetch, TLS, manual redirects
