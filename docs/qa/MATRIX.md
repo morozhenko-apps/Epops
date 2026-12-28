@@ -6,7 +6,9 @@
 | Local ingress | Foreign sender, group, bot, forwarded or empty text | Ignored without dispatch |
 | Local ingress | Invalid JSON or UTF-8, split code point, lying size header | Reject malformed input, allow exact cap, cancel on overflow |
 | Storage | Concurrent duplicate and crash after enqueue | One durable job, restart resumes |
-| OAuth | Wrong resource, redirect, missing owner configuration or limiter, oversized bodies | No grant or registration; discovery remains available; limits enforced before parsing |
+| OAuth | Wrong resource, exact redirect, issuer, missing owner configuration or limiter, oversized bodies | No grant or invalid redirect; discovery remains available; limits enforced before parsing |
+| OAuth | RFC 9207 approval, denial and validated protocol error | Matching issuer in resource/AS metadata and both response kinds; exact stable callback, preserved state, no code on error |
+| OAuth-only | Callback origin absent | OAuth and discovery work; event subscription and delivery remain closed |
 | MCP | Oversized verification response | No subscription activated |
 | MCP | Wrong principal, expired subscription, invalid challenge or redirect | No application data sent |
 | MCP | Renew, unsubscribe, replay same ID | One active subscription, no post-revocation dispatch |
