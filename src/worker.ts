@@ -1,6 +1,7 @@
-import { OAuthProvider, type OAuthHelpers } from "@cloudflare/workers-oauth-provider"
+import { AuthorizationError, OAuthProvider, type AuthRequest, type OAuthHelpers } from "@cloudflare/workers-oauth-provider"
 import { rpc, probe, type Settings } from "./transport.ts"
 import { BodyLimitError, boundedRequest } from "./bounded-body.ts"
+import { CHATGPT_REDIRECT, exactAuthorization, exactAuthorizationLocation } from "./oauth-contract.ts"
 
 type Env = Settings & {
   OAUTH_KV: KVNamespace
@@ -13,10 +14,7 @@ type Env = Settings & {
 const fail = (status:number) => new Response(null,{status,headers:{"Cache-Control":"no-store"}})
 function pairingConfigured(env:Env) {
   if (typeof env.OWNER_KEY!=="string" || !/^[a-f0-9]{64}$/.test(env.OWNER_KEY)) return false
-  try {
-    const redirect=new URL(env.REDIRECT_URI)
-    return redirect.origin==="https://chatgpt.com" && !redirect.username && !redirect.password && !redirect.hash
-  } catch { return false }
+  return env.REDIRECT_URI===CHATGPT_REDIRECT
 }
 async function admission(env:Env,key:string):Promise<Response|null> {
   if (!pairingConfigured(env) || typeof env.PROBE_ADMISSION_LIMIT?.limit!=="function") return fail(503)
@@ -34,9 +32,15 @@ function matches(env:Env,value:unknown) {
 async function authorize(req:Request,env:Env) {
   const oauth = env.OAUTH_PROVIDER
   if(req.method==="GET"){
-    const auth = await oauth.parseAuthRequest(req)
-    if(auth.redirectUri!==env.REDIRECT_URI || auth.resource!==env.ORIGIN+"/api" ||
-       !auth.codeChallenge || auth.codeChallengeMethod!=="S256") return fail(403)
+    let auth:AuthRequest
+    try { auth=await oauth.parseAuthRequest(req) }
+    catch (error) {
+      if(error instanceof AuthorizationError && error.redirectUri===CHATGPT_REDIRECT && error.issuer===env.ORIGIN &&
+        exactAuthorizationLocation(error.redirectTo,env.ORIGIN,error.state,"error"))
+        return new Response(null,{status:302,headers:{Location:error.redirectTo!,"Cache-Control":"no-store"}})
+      return fail(400)
+    }
+    if(!exactAuthorization(auth,env.ORIGIN)) return fail(403)
     const details = await oauth.describeConsent(auth)
     const consent = await oauth.beginConsent(auth)
     const escape = (s:string)=>s.replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";")
@@ -57,12 +61,15 @@ async function authorize(req:Request,env:Env) {
   const handle = String(form.get("handle"))
   if(form.get("decision")!=="approve"){
     const denied=await oauth.denyConsent(req,handle)
+    if(!exactAuthorization(denied.request,env.ORIGIN)||!exactAuthorizationLocation(denied.headers.get("Location"),env.ORIGIN,denied.request.state,"error"))return fail(403)
     return new Response(null,{status:302,headers:denied.headers})
   }
   if(!matches(env,form.get("key"))) return fail(403)
   const approved=await oauth.approveConsent(req,handle,{scope:["probe"]})
+  if(!exactAuthorization(approved.request,env.ORIGIN))return fail(403)
   const {redirectTo}=await oauth.completeAuthorization({request:approved.request,
     userId:"owner",metadata:{},scope:approved.request.scope,props:{role:"owner"}})
+  if(!exactAuthorizationLocation(redirectTo,env.ORIGIN,approved.request.state,"code"))return fail(403)
   approved.headers.set("Location",redirectTo)
   return new Response(null,{status:302,headers:approved.headers})
 }
