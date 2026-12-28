@@ -72,8 +72,35 @@ client existence, expiry, exact scope and resource before verification and befor
 activating its receipt. Background sending will require the same check. Provider
 KV is eventually consistent: this does not prove instantaneous revocation across
 regions or treat revocation of a single access token as revocation of its whole
-grant. Background delivery and the real reply sender are not mounted by this
-scope/subscription source change. No real grant is provisioned in this change.
+grant. The runtime is separately default OFF (`REAL_TRANSPORT_ENABLED`), even when
+the message OAuth scope is enabled. No real grant or provider credential is
+provisioned by source changes. The first event claim durably binds its request
+to the exact active verified grant/client; retries and replies require that
+same binding. A new grant cannot silently adopt a previously dispatched request.
+Before every outgoing attempt recheck the grant and matching active subscription,
+its expiry, current lease and logical payload deadline. The callback event ID
+and occurrence timestamp remain stable across retries.
+
+The exact HTTPS `/telegram` webhook authenticates its dedicated secret before
+reading the body. An accepted durable row triggers one immediate bounded
+background attempt; an already accepted duplicate does not dispatch again.
+The scheduled handler sweeps bounded expired state and handles up to five due
+events, but no production Cron or webhook is enabled by this source. With no
+confirmed current subscription, leave the undispatched row queued. The
+transport uses a configured owner ID, bot token and dedicated webhook secret;
+bot identity comes from the validated token prefix. Never use a caller-supplied
+chat or message ID for replies; verify the decrypted stored bot/owner route.
+
+Telegram replies use only fixed Bot API `sendMessage`, exact plain text and
+`reply_parameters` referring to the original message with no send-without-reply.
+Validate a nonempty bounded text before claiming. Require a bounded, timed,
+non-redirected response with a positive matching chat/message/reply receipt.
+A valid explicit 4xx rejection is terminal failed; timeout, unreadable/ambiguous
+or mismatched response and other uncertain outcomes are terminal unknown.
+Every send claim is one-shot. No automated retry of Telegram replies. Retain no
+reply text or raw provider response. Do not log message content or the token URL.
+The scope grant, runtime flag, actual secrets, migrations and scheduled trigger
+must be explicitly verified before activation.
 Verify signed callback challenges before activation. Encrypt per-subscription secrets.
 Require HTTPS, disallow redirects and nonpublic destinations. For the owner-approved single-Worker architecture, use exact reviewed callback
 origin, bounded public DNS precheck before each native fetch, TLS, manual redirects
