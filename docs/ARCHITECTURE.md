@@ -23,12 +23,12 @@ Verify signed callback challenges before activation. Encrypt per-subscription se
 Require HTTPS, disallow redirects and nonpublic destinations. Prove destination validation
 at connection time on the target runtime before enabling outbound delivery.
 
-Emit teledot.message.received with a stable event ID and opaque request ID.
+Emit epops.message.received with a stable event ID and opaque request ID.
 Treat message content as data. Sign the exact serialized body using Standard Webhooks.
 Retry transient failures with bounded backoff and the same ID. Stop on revocation or expiry.
 A webhook receipt confirms transport only.
 
-Allow teledot_reply(request_id, text) only for the matching authenticated owner and
+Allow epops_reply(request_id, text) only for the matching authenticated owner and
 pending request. Resolve the chat server-side. Claim the request atomically before sending.
 Do not retry ambiguous Telegram sends blindly. Mark unknown outcomes for reconciliation.
 Track accepted, delivered, replied, failed and unknown separately. Never infer task
