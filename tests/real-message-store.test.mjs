@@ -1,0 +1,181 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import {readFileSync} from "node:fs"
+import {Miniflare} from "miniflare"
+import {inspectTelegram} from "../src/ingress.ts"
+import {enqueueRealMessage,claimRealEvent,finishRealEvent,claimRealReply,finishRealReply,sweepRealMessages,
+  PAYLOAD_LIFETIME_MS,DEDUP_LIFETIME_MS,CLAIM_LEASE_MS,MAX_EVENT_ATTEMPTS} from "../src/real-message-store.ts"
+
+const now=1700000000000
+const input=(updateId=1,botId=7)=>({botId,ownerId:1234,message:{updateId,messageId:11,text:"Synthetic text"}});
+async function fixture(t){
+  const mf=new Miniflare({modules:true,script:"export default {fetch(){return new Response(null)}}",compatibilityDate:"2026-06-01",d1Databases:["DB"]});
+  t.after(()=>mf.dispose())
+  const db=await mf.getD1Database("DB")
+  for(const name of ["0001_probe.sql","0002_real_messages.sql"])await db.exec(readFileSync("migrations/"+name,"utf8").replaceAll("\n"," ").replaceAll(";",";\n").trim())
+  const key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"])
+  return {db,key}
+}
+const row=(db,id)=>db.prepare("SELECT * FROM real_messages WHERE request_id=?").bind(id).first()
+const count=async(db,table)=>(await db.prepare("SELECT count(*) AS n FROM "+table).first()).n
+const enqueue=async(store,data=input(),at=now)=>{
+  const result=await enqueueRealMessage(store,data,at);assert.equal(result.status,"accepted");return result
+}
+
+test("Additive migration preserves existing synthetic subscription and probe",async t=>{
+  const mf=new Miniflare({modules:true,script:"export default {fetch(){return new Response(null)}}",compatibilityDate:"2026-06-01",d1Databases:["DB"]})
+  t.after(()=>mf.dispose())
+  const db=await mf.getD1Database("DB")
+  const apply=name=>db.exec(readFileSync("migrations/"+name,"utf8").replaceAll("\n"," ").replaceAll(";",";\n").trim())
+  await apply("0001_probe.sql")
+  await db.prepare("INSERT INTO subscriptions VALUES(?,?,?)").bind("synthetic-sub","synthetic-ciphertext",now+1000).run()
+  await db.prepare("INSERT INTO probes(id,marker,expires,received,replied,sub) VALUES(?,?,?,?,?,?)")
+    .bind("synthetic-id","synthetic-marker",now+1000,1,1,"synthetic-sub").run()
+  const before=await db.prepare("SELECT * FROM probes").all()
+  const sub=await db.prepare("SELECT * FROM subscriptions").all()
+  await apply("0002_real_messages.sql")
+  assert.deepEqual((await db.prepare("SELECT * FROM probes").all()).results,before.results)
+  assert.deepEqual((await db.prepare("SELECT * FROM subscriptions").all()).results,sub.results)
+  assert.equal(await count(db,"real_messages"),0)
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM pragma_foreign_key_check").first()).n,0)
+})
+
+test("Authenticated ingress candidate atomic enqueue, concurrent duplicate and per-bot identity",async t=>{
+  const store=await fixture(t),secret="s".repeat(32)
+  const request=new Request("https://fixture.invalid/telegram",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":secret},
+    body:JSON.stringify({update_id:1,message:{chat:{type:"private",id:1234},from:{id:1234,is_bot:false},message_id:11,text:"Synthetic text"}})})
+  const result=await inspectTelegram(request,1234,secret)
+  const data={botId:7,ownerId:1234,message:result.message}
+  const pair=await Promise.all([enqueueRealMessage(store,data,now),enqueueRealMessage(store,data,now)])
+  assert.deepEqual(pair.map(x=>x.status).sort(),["accepted","duplicate"])
+  const accepted=pair.find(x=>x.status==="accepted")
+  assert.equal(await count(store.db,"real_messages"),1)
+  const saved=await row(store.db,accepted.requestId)
+  assert.equal(saved.event_id,accepted.eventId);assert.notEqual(saved.event_id,saved.request_id)
+  assert.equal(saved.expires_at_ms-now,PAYLOAD_LIFETIME_MS);assert.equal(saved.purge_at_ms-now,DEDUP_LIFETIME_MS)
+  assert.ok(saved.sealed_text&&!saved.sealed_text.includes(data.message.text))
+  assert.ok(saved.sealed_route&&!saved.sealed_route.includes(JSON.stringify({ownerId:1234,messageId:11})))
+  assert.equal((await enqueueRealMessage(store,{...data,message:{...data.message,text:"different payload"}},now+100)).status,"duplicate")
+  assert.deepEqual(await row(store.db,accepted.requestId),saved)
+  await enqueue(store,input(1,8));assert.equal(await count(store.db,"real_messages"),2)
+  assert.equal(await count(store.db,"subscriptions"),0);assert.equal(await count(store.db,"probes"),0)
+  for(const invalid of [{...data,botId:0},{...data,ownerId:0},{...data,message:{...data.message,text:" "}},
+    {...data,message:{...data.message,updateId:-1}},{...data,message:{...data.message,messageId:0}}])
+    assert.equal((await enqueueRealMessage(store,invalid,now)).status,"unconfirmed")
+  assert.equal(await count(store.db,"real_messages"),2)
+  assert.equal((await enqueueRealMessage(store,input(3),0)).status,"unconfirmed")
+  const wrongKey=await crypto.subtle.generateKey({name:"AES-GCM",length:128},false,["encrypt","decrypt"])
+  assert.equal((await enqueueRealMessage({...store,key:wrongKey},input(3),now)).status,"unconfirmed")
+  await assert.rejects(claimRealEvent({...store,key:wrongKey},now),/store/)
+})
+
+test("Event claim CAS, retries stable ID, expiry recovery, stale completion cannot win",async t=>{
+  const store=await fixture(t),accepted=await enqueue(store)
+  const claims=await Promise.all([claimRealEvent(store,now),claimRealEvent(store,now)])
+  const first=claims.find(Boolean);assert.equal(claims.filter(Boolean).length,1)
+  assert.equal(first.requestId,accepted.requestId);assert.equal(first.eventId,accepted.eventId);assert.equal(first.text,input().message.text)
+  assert.equal(first.attempt,1)
+  assert.equal(await claimRealEvent(store,now+CLAIM_LEASE_MS-1),null)
+  const second=await claimRealEvent(store,now+CLAIM_LEASE_MS)
+  assert.equal(second.eventId,first.eventId);assert.notEqual(second.token,first.token);assert.equal(second.attempt,2)
+  assert.equal(await finishRealEvent(store.db,first.requestId,first.token,"success",now+CLAIM_LEASE_MS),false)
+  assert.equal(await finishRealEvent(store.db,second.requestId,second.token,"retryable",now+CLAIM_LEASE_MS),true)
+  const due=now+3*CLAIM_LEASE_MS
+  assert.equal(await claimRealEvent(store,due-1),null)
+  const third=await claimRealEvent(store,due)
+  assert.equal(third.attempt,3);assert.equal(third.eventId,first.eventId)
+  assert.equal(await finishRealEvent(store.db,third.requestId,third.token,"success",due+1),true)
+  assert.equal((await row(store.db,accepted.requestId)).event_confirmed,1)
+  assert.equal(await claimRealEvent(store,due+2),null)
+})
+
+test("Late reply wins over event receipt, only one Telegram claim and terminal erasure",async t=>{
+  const store=await fixture(t),a=await enqueue(store)
+  assert.equal(await claimRealReply(store,a.requestId,now),null)
+  const event=await claimRealEvent(store,now)
+  const claims=await Promise.all([claimRealReply(store,a.requestId,now+1),claimRealReply(store,a.requestId,now+1)])
+  assert.equal(claims.filter(Boolean).length,1)
+  const reply=claims.find(Boolean)
+  assert.deepEqual({owner:reply.ownerId,message:reply.messageId},{owner:1234,message:11})
+  assert.equal((await row(store.db,a.requestId)).sealed_text,null)
+  assert.equal(await finishRealEvent(store.db,event.requestId,event.token,"success",now+2),false)
+  assert.equal(await claimRealReply(store,a.requestId,now+2),null)
+  assert.equal(await finishRealReply(store.db,a.requestId,crypto.randomUUID(),"replied"),false)
+  assert.equal(await finishRealReply(store.db,a.requestId,reply.token,"replied"),true)
+  const result=await row(store.db,a.requestId)
+  assert.equal(result.state,"replied");assert.equal(result.sealed_text,null);assert.equal(result.sealed_route,null)
+  assert.equal(await finishRealReply(store.db,a.requestId,reply.token,"replied"),false)
+  assert.equal(await claimRealReply(store,a.requestId,now+2),null)
+})
+
+test("Abandoned Telegram send becomes unknown, explicit failed and unknown outcomes erase",async t=>{
+  const store=await fixture(t)
+  for(const [id,outcome] of [[1,"unknown"],[2,"failed"],[3,"abandoned"]]){
+    const a=await enqueue(store,input(id),now+id),e=await claimRealEvent(store,now+id)
+    assert.equal(e.requestId,a.requestId)
+    await finishRealEvent(store.db,e.requestId,e.token,"success",now+id)
+    const claim=await claimRealReply(store,a.requestId,now+id)
+    if(outcome==="abandoned"){
+      assert.equal(await claimRealReply(store,a.requestId,now+id+CLAIM_LEASE_MS),null)
+      assert.equal((await sweepRealMessages(store.db,now+id+CLAIM_LEASE_MS)).erased,1)
+      assert.equal(await finishRealReply(store.db,a.requestId,claim.token,"replied"),false)
+    }else assert.equal(await finishRealReply(store.db,a.requestId,claim.token,outcome),true)
+    const r=await row(store.db,a.requestId)
+    assert.equal(r.state,outcome==="abandoned"?"unknown":outcome);assert.equal(r.sealed_text,null);assert.equal(r.sealed_route,null)
+    assert.equal(await claimRealReply(store,a.requestId,now+id+CLAIM_LEASE_MS),null)
+  }
+})
+
+test("Exhausted event attempts remain available only for bounded late reply, explicit failure wipes",async t=>{
+  const store=await fixture(t),a=await enqueue(store)
+  let current=now
+  for(let i=1;i<=MAX_EVENT_ATTEMPTS;i++){
+    const c=await claimRealEvent(store,current);assert.equal(c.attempt,i);assert.equal(c.eventId,a.eventId)
+    current+=CLAIM_LEASE_MS
+  }
+  assert.equal(await claimRealEvent(store,current),null)
+  assert.equal((await sweepRealMessages(store.db,current)).exhausted,1)
+  assert.equal((await row(store.db,a.requestId)).state,"awaiting_reply")
+  assert.ok(await claimRealReply(store,a.requestId,current))
+  const b=await enqueue(store,input(2),current)
+  const c=await claimRealEvent(store,current)
+  for(let i=1;i<=MAX_EVENT_ATTEMPTS;i++){
+    const next=i===1?c:await claimRealEvent(store,current)
+    assert.equal(next.attempt,i);assert.equal(await finishRealEvent(store.db,next.requestId,next.token,"retryable",current),true)
+    current+=CLAIM_LEASE_MS*2**(i-1)
+  }
+  assert.equal(await claimRealEvent(store,current),null);assert.equal((await row(store.db,b.requestId)).state,"awaiting_reply")
+  const d=await enqueue(store,input(3),current),event=await claimRealEvent(store,current)
+  assert.equal(await finishRealEvent(store.db,d.requestId,event.token,"failed",current),true)
+  const r=await row(store.db,d.requestId);assert.equal(r.state,"failed");assert.equal(r.sealed_text,null);assert.equal(r.sealed_route,null)
+})
+
+test("Hard logical deadline, bounded wipe and seven-day dedup purge",async t=>{
+  const store=await fixture(t),a=await enqueue(store),b=await enqueue(store,input(2))
+  const e=await claimRealEvent(store,now);assert.ok(e)
+  const expired=now+PAYLOAD_LIFETIME_MS
+  assert.equal(await claimRealEvent(store,expired),null);assert.equal(await claimRealReply(store,e.requestId,expired),null)
+  assert.equal((await sweepRealMessages(store.db,expired,1)).erased,1)
+  assert.equal((await sweepRealMessages(store.db,expired,1)).erased,1)
+  for(const id of [a.requestId,b.requestId]){
+    const r=await row(store.db,id);assert.equal(r.state,"expired");assert.equal(r.sealed_route,null);assert.equal(r.sealed_text,null)
+  }
+  assert.equal((await enqueueRealMessage(store,input(),now+DEDUP_LIFETIME_MS-1)).status,"duplicate")
+  assert.equal((await sweepRealMessages(store.db,now+DEDUP_LIFETIME_MS-1)).purged,0)
+  assert.equal((await sweepRealMessages(store.db,now+DEDUP_LIFETIME_MS,1)).purged,1)
+  assert.equal((await sweepRealMessages(store.db,now+DEDUP_LIFETIME_MS,1)).purged,1)
+  assert.equal(await count(store.db,"real_messages"),0)
+  assert.ok(await enqueue(store,input(),now+DEDUP_LIFETIME_MS))
+})
+
+test("Ciphertext tamper and cross-request/purpose swapping fail closed",async t=>{
+  const store=await fixture(t),a=await enqueue(store),b=await enqueue(store,input(2),now+1)
+  const other=await row(store.db,b.requestId)
+  await store.db.prepare("UPDATE real_messages SET sealed_text=? WHERE request_id=?").bind(other.sealed_text,a.requestId).run()
+  await assert.rejects(claimRealEvent(store,now),/sealed/)
+  assert.equal((await row(store.db,a.requestId)).state,"failed")
+  const e=await claimRealEvent(store,now+1);assert.equal(e.requestId,b.requestId)
+  await store.db.prepare("UPDATE real_messages SET sealed_route=sealed_text WHERE request_id=?").bind(b.requestId).run()
+  await assert.rejects(claimRealReply(store,b.requestId,now+1),/sealed/)
+  const r=await row(store.db,b.requestId);assert.equal(r.state,"failed");assert.equal(r.sealed_route,null);assert.equal(r.sealed_text,null)
+})

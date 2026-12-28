@@ -5,7 +5,10 @@
 | Local ingress | Missing config, invalid secret, wrong method | No body read |
 | Local ingress | Foreign sender, group, bot, forwarded or empty text | Ignored without dispatch |
 | Local ingress | Invalid JSON or UTF-8, split code point, lying size header | Reject malformed input, allow exact cap, cancel on overflow |
-| Storage | Concurrent duplicate and crash after enqueue | One durable job, restart resumes |
+| Storage | Concurrent duplicate and crash after enqueue | One atomic encrypted row, original stable request/event IDs, restart resumes |
+| Real storage | Event lease/CAS, expired lease, bounded attempts, late receipt/reply race | Same event ID; stale attempts cannot overwrite reply state |
+| Real storage | Reply claim, explicit/unknown outcome, abandoned claim | One claim only, no blind Telegram resend, terminal payload wipe |
+| Real storage | Twenty-four-hour and seven-day deadlines, corrupted ciphertext | No expired payload read/claim; bounded erasure and dedup purge; authentication failure denies decryption |
 | OAuth | Wrong resource, exact redirect, issuer, missing owner configuration or limiter, oversized bodies | No grant or invalid redirect; discovery remains available; limits enforced before parsing |
 | OAuth | RFC 9207 approval, denial and validated protocol error | Matching issuer in resource/AS metadata and both response kinds; exact stable callback, preserved state, no code on error |
 | OAuth-only | Callback origin absent | OAuth and discovery work; event subscription and delivery remain closed |
