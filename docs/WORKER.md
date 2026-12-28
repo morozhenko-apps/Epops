@@ -15,7 +15,9 @@ request goes to the fixture hostname. The deployment command in bundle is dry-ru
 
 1. Authenticate Wrangler with the intended account and check wrangler whoami.
    Run commands with the project-local npx --no-install wrangler. Create a dedicated
-   D1 database (d1 create teledot-probe) and KV namespace (kv namespace create OAUTH_KV).
+   D1 database (d1 create epops-probe) and KV namespace (kv namespace create OAUTH_KV).
+   If dedicated, previously provisioned probe resources already exist, reuse their verified
+   IDs and actual D1 name; a product rename does not require replacing storage or replaying migrations.
    Work in an ignored .wrangler/stage directory or a private checkout. Copy wrangler.jsonc
    to wrangler.local.jsonc alongside the original. Set database_id and KV id on the
    corresponding bindings. Do not commit resource IDs. Use --config wrangler.local.jsonc
@@ -33,8 +35,8 @@ request goes to the fixture hostname. The deployment command in bundle is dry-ru
 4. Provision the native `PROBE_ADMISSION_LIMIT` rate-limit binding in the ignored staging configuration before pairing, with a reviewed finite admission budget. Missing or unavailable admission fails closed. This is a per-location operational limit, not a global quota. Dynamic registration admits only the configured owner redirect and public PKCE clients; registrations expire after one hour. Public OAuth discovery and anonymous MCP authentication challenges remain available without enabling pairing. Incoming OAuth/MCP request bodies are capped at 256 KiB and challenge responses at 4 KiB, measured from actual streamed bytes. No live gate runs until the exact callback origin and connection-time outbound validation are verified.
 5. Connect ORIGIN/api as a private OAuth plugin with dynamic registration and probe
    scope. Verify the approval page origin before entering OWNER_KEY. Confirm event
-   discovery. Ask the Dot to subscribe to teledot.message.received and call
-   teledot_reply once with request_id and text exactly as received. Never request
+   discovery. Ask the Dot to subscribe to epops.message.received and call
+   epops_reply once with request_id and text exactly as received. Never request
    automatic approval of unrelated actions.
 6. From a trusted terminal send POST /probe with the owner key as Bearer authorization.
    A 409 means zero or multiple active subscriptions. On success save the returned id.

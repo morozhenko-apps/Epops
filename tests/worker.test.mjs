@@ -6,7 +6,7 @@ import {Miniflare,Response} from "miniflare"
 import {createHash,randomBytes,createHmac} from "node:crypto"
 
 test("Worker OAuth + D1 + signed synthetic event + correlated reply",async t=>{
-  const origin="https://teledot.example.org"
+  const origin="https://epops.example.org"
   const redirect="https://chatgpt.com/connector/oauth/fixture"
   const owner=randomBytes(32).toString("hex")
   const key=randomBytes(32)
@@ -83,7 +83,7 @@ test("Worker OAuth + D1 + signed synthetic event + correlated reply",async t=>{
   assert.equal(result.received,true)
   const status=async()=> (await send("/probe?id="+result.id,{headers})).json()
   assert.deepEqual(await status(),{received:1,replied:0})
-  assert.equal((await call("tools/call",{name:"teledot_reply",arguments:data})).result.isError,false)
+  assert.equal((await call("tools/call",{name:"epops_reply",arguments:data})).result.isError,false)
   assert.deepEqual(await status(),{received:1,replied:1})
   await call("events/unsubscribe",identity)
   assert.equal((await send("/probe",{method:"POST",headers})).status,409)
@@ -91,7 +91,7 @@ test("Worker OAuth + D1 + signed synthetic event + correlated reply",async t=>{
 
 
 test("Unconfigured probe and unavailable admission leave discovery inert",async t=>{
-  const origin="https://teledot.example.org"
+  const origin="https://epops.example.org"
   const bundle=await build({entryPoints:["src/worker.ts"],external:["cloudflare:workers"],bundle:true,format:"esm",write:false,target:"es2022"})
   const mf=new Miniflare({modules:true,script:bundle.outputFiles[0].text,compatibilityDate:"2026-06-01",
     compatibilityFlags:["global_fetch_strictly_public"],kvNamespaces:["OAUTH_KV"],d1Databases:["DB"],
@@ -108,7 +108,7 @@ test("Unconfigured probe and unavailable admission leave discovery inert",async 
 })
 
 test("Native admission denies excess DCR before registration storage",async t=>{
-  const origin="https://teledot.example.org", redirect="https://chatgpt.com/connector/oauth/fixture"
+  const origin="https://epops.example.org", redirect="https://chatgpt.com/connector/oauth/fixture"
   const bundle=await build({entryPoints:["src/worker.ts"],external:["cloudflare:workers"],bundle:true,format:"esm",write:false,target:"es2022"})
   const mf=new Miniflare({modules:true,script:bundle.outputFiles[0].text,compatibilityDate:"2026-06-01",
     compatibilityFlags:["global_fetch_strictly_public"],kvNamespaces:["OAUTH_KV"],d1Databases:["DB"],

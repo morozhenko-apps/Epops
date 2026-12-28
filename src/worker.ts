@@ -43,8 +43,8 @@ async function authorize(req:Request,env:Env) {
     consent.headers.set("Content-Type","text/html; charset=utf-8")
     consent.headers.set("Cache-Control","no-store")
     consent.headers.set("Referrer-Policy","no-referrer")
-    return new Response(`<!doctype html><title>TeleDot access</title>
-      <h1>Connect TeleDot to chatgpt.com?</h1>
+    return new Response(`<!doctype html><title>Epops access</title>
+      <h1>Connect Epops to chatgpt.com?</h1>
       <p>Unverified client name: ${escape(details.clientName)}. Requested scopes: ${escape(details.scope.join(", "))}.</p>
       <p>Allow synthetic event subscriptions and replies. Only continue if you initiated this connection.</p>
       <form method="post"><input type="hidden" name="handle" value="${escape(consent.handle)}">

@@ -17,7 +17,7 @@ Restarting drops all state. Never mount this harness as a public endpoint.
 Before using a real Dot, implement OAuth, authenticated MCP HTTP framing, encrypted
 persistent subscriptions with rotation, bounded retries and connection-time outbound
 address enforcement. Do not remove the fixture URL check to enable live delivery.
-Confirm the plugin lists teledot.message.received, subscribe the Dot and ask it to echo
-the synthetic marker through teledot_reply using the original request_id. Record
+Confirm the plugin lists epops.message.received, subscribe the Dot and ask it to echo
+the synthetic marker through epops_reply using the original request_id. Record
 receipt and reply separately, including approval prompts and latency. Unsubscribe
 and verify no further delivery. Use no real Telegram data during this gate.

@@ -1,8 +1,8 @@
-# TeleDot
+# Epops
 
 A self-hosted bridge between a private Telegram bot and an existing ChatGPT Dot.
 Each owner runs a separate Cloudflare Worker. The proposed design uses MCP Events
-for requests and an MCP tool for replies. No central TeleDot service is planned.
+for requests and an MCP tool for replies. No central Epops service is planned.
 
 **Pre-alpha.** Includes the Telegram ingress validator and an [offline signed MCP event probe](docs/PROBE.md).
 A [staging Worker](docs/WORKER.md) exercises OAuth and D1 with synthetic markers. Telegram routing is pending. Availability of event-triggered tasks and tool

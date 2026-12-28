@@ -1,6 +1,6 @@
 const bytes = new TextEncoder()
-export const eventName = "teledot.message.received"
-export const replyName = "teledot_reply"
+export const eventName = "epops.message.received"
+export const replyName = "epops_reply"
 export const fields = {
   type: "object", additionalProperties: false,
   required: ["request_id", "text"],
