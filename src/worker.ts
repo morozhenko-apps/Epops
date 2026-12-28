@@ -105,7 +105,7 @@ async function mcp(req:Request,env:Env,grant?:MessageGrant,clock=Date.now) {
 function providerOptions(env:Env,clock=Date.now):OAuthProviderOptions<Env>{
   return {
     apiRoute:"/api",authorizeEndpoint:"/authorize",tokenEndpoint:"/token",
-    clientRegistrationEndpoint:"/register", clientRegistrationTTL:3600,
+    clientRegistrationEndpoint:"/register", clientRegistrationTTL:90*24*60*60,
     clientRegistrationCallback({clientMetadata}){
       const redirects=clientMetadata.redirect_uris
       if(!Array.isArray(redirects)||redirects.length!==1||redirects[0]!==env.REDIRECT_URI||

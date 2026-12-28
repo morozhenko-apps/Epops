@@ -11,6 +11,7 @@
 | Real storage | Twenty-four-hour and seven-day deadlines, corrupted ciphertext | No expired payload read/claim; bounded erasure and dedup purge; authentication failure denies decryption |
 | OAuth | Wrong resource, exact redirect, issuer, missing owner configuration or limiter, oversized bodies | No grant or invalid redirect; discovery remains available; limits enforced before parsing |
 | OAuth | RFC 9207 approval, denial and validated protocol error | Matching issuer in resource/AS metadata and both response kinds; exact stable callback, preserved state, no code on error |
+| OAuth lifetime | Registered client across one-hour access expiry, successful refresh near registration half-life, unused client | Bounded DCR record survives token expiry; active exchange renews its TTL; failed exchange does not extend an unused registration; grant revocation remains authoritative |
 | OAuth-only | Callback origin absent | OAuth and discovery work; event subscription and delivery remain closed |
 | Real OAuth | Explicit message singleton, probe token, mixed or disabled scope | Separate owner subject and exact stored consent; no automatic upgrade or cross-scope access |
 | Real grant | Revoked/expired grant, missing client, wrong resource, ambiguous listing | No challenge or background send authority; provider KV propagation limitation remains documented |
