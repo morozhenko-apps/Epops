@@ -13,4 +13,4 @@
 | Recovery | Timeout after Telegram accepts send | Unknown status, no automatic duplicate |
 | Privacy | Inspect synthetic failure logs and teardown | No message content or secrets, revoked access stays revoked |
 
-Only local ingress cases are automated today. Record live evidence against a specific SHA.
+Ingress and selected MCP cases run offline with a simulated receiver. Cloud acceptance remains pending. Record live evidence against a specific SHA.
