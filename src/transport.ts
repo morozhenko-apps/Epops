@@ -1,10 +1,14 @@
 import { catalog, fields, eventName, replyName, signingKey, signedDelivery } from "./events.ts"
 import { boundedBody, CHALLENGE_LIMIT } from "./bounded-body.ts"
+import { callbackMode, captureProviderOrigin, providerOrigin } from "./callback-origin.ts"
 
 export type Settings = {
   DB: D1Database
   STORAGE_KEY: string
   CALLBACK_ORIGIN: string
+  CALLBACK_CAPTURE_ENABLED?: string
+  CALLBACK_DELIVERY_ENABLED?: string
+  OAUTH_KV?: KVNamespace
 }
 type Row = { id:string, sealed:string, expires:number }
 type Target = { url:string, secret:string, previous?:string, rotateUntil?:number }
@@ -25,10 +29,8 @@ async function open(env:Settings,row:Row):Promise<Target> {
     {name:"AES-GCM",iv:decode(iv),additionalData:bytes(row.id)},await keyFor(env),decode(data))))
 }
 function check(env:Settings,dest:string) {
-  const u = new URL(dest)
-  if (u.protocol!=="https:" || u.origin!==env.CALLBACK_ORIGIN || u.username || u.password ||
-      u.port || u.hash || !u.hostname.endsWith(".openai.com") && !u.hostname.endsWith(".chatgpt.com"))
-    throw Error("callback_denied")
+  const origin=providerOrigin(dest)
+  if (callbackMode(env)!=="delivery"||!origin||origin!==env.CALLBACK_ORIGIN)throw Error("callback_denied")
 }
 async function post(env:Settings,target:Target,id:string,eventId:string,value:object) {
   check(env,target.url)
@@ -49,6 +51,7 @@ export async function rpc(env:Settings,method:string,p:any) {
     case "events/list": return {events:[catalog]}
     case "tools/list": return {tools:[{name:replyName,description:"Echo a pending synthetic probe marker.",inputSchema:fields}]}
     case "tools/call": {
+      if(callbackMode(env)!=="delivery")throw Error("invalid")
       const a = p.arguments
       if(p.name!==replyName || typeof a?.request_id!=="string" || typeof a.text!=="string" ||
           Object.keys(a).length!==2) throw Error("invalid")
@@ -64,6 +67,13 @@ export async function rpc(env:Settings,method:string,p:any) {
   const d = p.delivery
   if(p.name!==eventName || JSON.stringify(p.arguments??{})!=="{}" ||
     d?.mode!=="webhook" || typeof d.url!=="string" || d.url.length>4096) throw Error("invalid")
+  if(callbackMode(env)==="capture"&&method==="events/subscribe"){
+    const origin=providerOrigin(d.url)
+    if(!origin)throw Error("invalid")
+    await signingKey(d.secret) // Validate format, never persist the signing material.
+    await captureProviderOrigin(env.OAUTH_KV,origin)
+    throw Error("callback") // No verification or active subscription occurred.
+  }
   check(env,d.url)
   // One owner and one event with no filters per isolated deployment.
   const id = encode(await crypto.subtle.digest("SHA-256",bytes(d.url))).replaceAll("/","_").replaceAll("+","-").replaceAll("=","")
@@ -98,6 +108,7 @@ export async function rpc(env:Settings,method:string,p:any) {
 }
 
 export async function probe(env:Settings) {
+  if(callbackMode(env)!=="delivery")return new Response(null,{status:503,headers:{"Cache-Control":"no-store"}})
   const now = Date.now()
   await env.DB.batch(["probes","subscriptions"].map(table=>env.DB.prepare("DELETE FROM "+table+" WHERE expires<=?").bind(now)))
   const rows = await env.DB.prepare("SELECT * FROM subscriptions WHERE expires>? LIMIT 2").bind(now).all<Row>()

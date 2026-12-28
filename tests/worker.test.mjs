@@ -17,7 +17,7 @@ test("Worker OAuth + D1 + signed synthetic event + correlated reply",async t=>{
     compatibilityFlags:["global_fetch_strictly_public"],
     ratelimits:{PROBE_ADMISSION_LIMIT:{namespace_id:"1001",simple:{limit:100,period:60}}},kvNamespaces:["OAUTH_KV"],d1Databases:["DB"],
     bindings:{ORIGIN:origin,OWNER_KEY:owner,REDIRECT_URI:redirect,
-      STORAGE_KEY:randomBytes(32).toString("base64"),CALLBACK_ORIGIN:"https://fixture.openai.com"},
+      STORAGE_KEY:randomBytes(32).toString("base64"),CALLBACK_ORIGIN:"https://fixture.openai.com",CALLBACK_DELIVERY_ENABLED:"true"},
     outboundService:async req=>{
       assert.equal(req.url,"https://fixture.openai.com/test")
       const body=await req.text(),h=req.headers
@@ -148,13 +148,13 @@ test("Native admission denies excess DCR before registration storage",async t=>{
   assert.deepEqual((await kv.list()).keys.map(x=>x.name).sort(),previous)
 })
 
-test("OAuth-only pairing with no callback or storage key leaves subscription and delivery closed",async t=>{
+for(const capture of [false,true])test(`OAuth pairing ${capture?"capture-only":"disabled"} leaves subscription and delivery closed`,async t=>{
   const origin="https://epops.example.org", redirect="https://chatgpt.com/connector_platform_oauth_redirect",owner=randomBytes(32).toString("hex")
   const bundle=await build({entryPoints:["src/worker.ts"],external:["cloudflare:workers"],bundle:true,format:"esm",write:false,target:"es2022"})
   let outbound=0
   const mf=new Miniflare({modules:true,script:bundle.outputFiles[0].text,compatibilityDate:"2026-06-01",
     compatibilityFlags:["global_fetch_strictly_public"],kvNamespaces:["OAUTH_KV"],d1Databases:["DB"],
-    ratelimits:{PROBE_ADMISSION_LIMIT:{namespace_id:"1003",simple:{limit:100,period:60}}},bindings:{ORIGIN:origin,OWNER_KEY:owner,REDIRECT_URI:redirect},
+    ratelimits:{PROBE_ADMISSION_LIMIT:{namespace_id:"1003",simple:{limit:100,period:60}}},bindings:{ORIGIN:origin,OWNER_KEY:owner,REDIRECT_URI:redirect,...(capture?{CALLBACK_CAPTURE_ENABLED:"true"}:{})},
     outboundService:async()=>{outbound++;throw Error("unexpected outbound")}})
   t.after(()=>mf.dispose())
   const db=await mf.getD1Database("DB")
@@ -172,8 +172,21 @@ test("OAuth-only pairing with no callback or storage key leaves subscription and
   const auth={authorization:"Bearer "+(await token.json()).access_token}
   const call=async(method,params={})=>(await json("/api",{jsonrpc:"2.0",id:1,method,params},auth)).json()
   const name=(await call("events/list")).result.events[0].name
-  assert.ok((await call("events/subscribe",{name,arguments:{},delivery:{mode:"webhook",url:"https://fixture.openai.com/test",secret:"whsec_"+randomBytes(32).toString("base64")}})).error)
+  const kv=await mf.getKVNamespace("OAUTH_KV"),slot="probe:callback-origin:v1"
+  const sub={name,arguments:{},delivery:{mode:"webhook",url:"https://fixture.openai.com/test?private=synthetic",secret:"whsec_"+randomBytes(32).toString("base64")}}
+  assert.ok((await call("events/subscribe",{...sub,delivery:{...sub.delivery,url:"https://openai.com.other.invalid/private"}})).error)
+  assert.ok((await call("events/subscribe",{...sub,delivery:{...sub.delivery,secret:"invalid"}})).error)
+  assert.equal(await kv.get(slot),null)
+  const reply=await call("events/subscribe",sub);assert.ok(reply.error);assert.equal(reply.result,undefined)
+  assert.equal(await kv.get(slot),capture?"https://fixture.openai.com":null)
+  if(capture){
+    assert.equal(reply.error.code,-32015);assert.equal((await kv.list({prefix:slot})).keys.length,1)
+    assert.ok((await call("events/subscribe",{...sub,delivery:{...sub.delivery,url:"https://other.chatgpt.com/another"}})).error)
+    assert.equal(await kv.get(slot),"https://fixture.openai.com")
+    assert.equal((await kv.list({prefix:slot})).keys[0].expiration>Math.floor(Date.now()/1000),true)
+  }
   assert.equal((await db.prepare("SELECT count(*) AS n FROM subscriptions").first()).n,0)
-  assert.equal((await send("/probe",{method:"POST",headers:{authorization:"Bearer "+owner}})).status,409)
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM probes").first()).n,0)
+  assert.equal((await send("/probe",{method:"POST",headers:{authorization:"Bearer "+owner}})).status,503)
   assert.equal(outbound,0)
 })
