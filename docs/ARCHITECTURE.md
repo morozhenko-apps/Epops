@@ -77,6 +77,7 @@ the message OAuth scope is enabled. No real grant or provider credential is
 provisioned by source changes. The first event claim durably binds its request
 to the exact active verified grant/client; retries and replies require that
 same binding. A new grant cannot silently adopt a previously dispatched request.
+A grant listing is bounded to four results and any continuation fails closed.
 Before every outgoing attempt recheck the grant and matching active subscription,
 its expiry, current lease and logical payload deadline. The callback event ID
 and occurrence timestamp remain stable across retries.
@@ -85,8 +86,8 @@ The exact HTTPS `/telegram` webhook authenticates its dedicated secret before
 reading the body. Ordinary private text only; topic/ephemeral routing is not
 part of this MVP. An accepted durable row triggers one immediate bounded
 background attempt; an already accepted duplicate does not dispatch again.
-The scheduled handler sweeps bounded expired state and handles up to five due
-events, but no production Cron or webhook is enabled by this source. With no
+The scheduled handler sweeps bounded expired state and handles at most one due
+event, but no production Cron or webhook is enabled by this source. With no
 confirmed current subscription, leave the undispatched row queued. The
 transport uses a configured owner ID, bot token and dedicated webhook secret;
 bot identity comes from the validated token prefix. Never use a caller-supplied
