@@ -82,7 +82,8 @@ its expiry, current lease and logical payload deadline. The callback event ID
 and occurrence timestamp remain stable across retries.
 
 The exact HTTPS `/telegram` webhook authenticates its dedicated secret before
-reading the body. An accepted durable row triggers one immediate bounded
+reading the body. Ordinary private text only; topic/ephemeral routing is not
+part of this MVP. An accepted durable row triggers one immediate bounded
 background attempt; an already accepted duplicate does not dispatch again.
 The scheduled handler sweeps bounded expired state and handles up to five due
 events, but no production Cron or webhook is enabled by this source. With no
