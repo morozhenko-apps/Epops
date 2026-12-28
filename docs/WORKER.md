@@ -61,10 +61,21 @@ own; no public read route is introduced.
 
 Delivery is a separate explicit default-OFF control: `CALLBACK_DELIVERY_ENABLED`
 requires capture OFF, an exact reviewed origin and the independent storage key.
-Do not enable it for a live callback until the separate public DNS precheck
-and outbound security gate are implemented and reviewed. Cloudflare's deployed
-global fetch IP protections are distinct from explicit connection-address
-pinning; the approved synthetic trial must not claim the latter.
+For the synthetic trial, before every challenge or delivery, resolve the exact
+configured callback hostname (not the supplied URL) through Cloudflare's fixed
+[DNS-over-HTTPS JSON resolver](https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/make-api-requests/dns-json/).
+Require complete, bounded successful A and AAAA responses, exact questions,
+a single acyclic CNAME chain, and at least one address in total; a family may
+have no records. Reject malformed, unrelated, special-purpose, private or
+reserved addresses in either family, including mixed public/private responses.
+Use short bounded requests, no redirects and no response caching in the Worker.
+The subsequent native fetch uses only the validated exact HTTPS origin, with
+redirects disabled and the deployed platform's [outbound IP protections](https://developers.cloudflare.com/workers/runtime-apis/fetch/#outbound-fetch-ip-protections).
+DNS precheck is not explicit connection-address pinning: resolution may change
+before native fetch. This remains an owner-approved synthetic-only trial;
+production requires independent connection-time validation evidence. No real
+Telegram text or personal data may traverse this trial. Disable delivery on
+any unexpected resolver or platform behavior.
 
 ## Limits and rollback
 

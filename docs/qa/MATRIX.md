@@ -14,6 +14,7 @@
 | MCP | Wrong principal, expired subscription, invalid challenge or redirect | No application data sent |
 | MCP | Renew, unsubscribe, replay same ID | One active subscription, no post-revocation dispatch |
 | Capture | Missing or conflicting mode, invalid provider URL, repeated capture | Default denied; at most one expiring origin-only slot; no D1 subscription or outbound challenge |
+| DNS | Exact configured origin, A/AAAA and CNAME, malformed/empty/mixed/nonpublic replies or redirect | Both families checked with fixed resolver; only public answers permit one native callback attempt; no connection pinning claim |
 | Cloud | Unique event from test tenant | Dot calls reply tool with matching marker and request ID |
 | Telegram | Two overlapping tasks finish in reverse order | Correct private replies, no duplicates |
 | Recovery | Timeout after Telegram accepts send | Unknown status, no automatic duplicate |
