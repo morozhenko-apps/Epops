@@ -129,19 +129,23 @@ test("Actual Workerd private ingress, stable retry, grant-bound reverse replies 
   assert.equal((await rows()).length,0)
   // Committed before a subscription exists, yet no dispatch attempt consumed.
   assert.equal((await ingress(1,11,"first synthetic")).status,204)
-  assert.equal((await rows())[0].event_attempts,0);assert.equal(deliveries.length,0)
+  await advance(1) // Distinct deterministic due times; equal-time jobs use their stable request ID.
+  assert.equal((await ingress(2,22,"second synthetic")).status,204)
+  assert.deepEqual((await rows()).map(r=>r.event_attempts),[0,0]);assert.equal(deliveries.length,0)
   const identity={name:"epops.message.received",arguments:{},delivery:{mode:"webhook",url:"https://fixture.openai.com/callback"}}
   const subscribe={...identity,delivery:{...identity.delivery,secret:"whsec_"+signing.toString("base64")}}
   assert.ok((await call(real.access_token,"events/subscribe",subscribe)).body.result?.id)
   callbackStatus=503
   assert.equal((await tick()).status,204);assert.equal(deliveries.length,1)
   assert.equal((await rows())[0].state,"queued")
+  assert.equal((await rows())[1].event_attempts,0) // One event per scheduled tick even with backlog.
   assert.equal((await ingress(1,11,"duplicate text")).status,204);assert.equal(deliveries.length,1)
-  assert.equal((await advance(59999)).status,204);await tick();assert.equal(deliveries.length,1)
   callbackStatus=200
-  await advance(1);await tick();assert.equal(deliveries.length,2)
-  assert.deepEqual(deliveries[0],deliveries[1]);assert.equal((await rows())[0].state,"awaiting_reply")
-  assert.equal((await ingress(2,22,"second synthetic")).status,204);assert.equal(deliveries.length,3)
+  assert.equal((await advance(59999)).status,204);await tick();assert.equal(deliveries.length,2)
+  assert.equal(deliveries[1].data.text,"second synthetic")
+  assert.equal((await rows())[0].event_attempts,1) // First retry not yet due.
+  await advance(1);await tick();assert.equal(deliveries.length,3)
+  assert.deepEqual(deliveries[0],deliveries[2]);assert.equal((await rows())[0].state,"awaiting_reply")
   const [first,second]=await rows()
   assert.equal(second.state,"awaiting_reply")
   const reply=(token,id,text)=>call(token,"tools/call",{name:"epops_reply",arguments:{request_id:id,text}})

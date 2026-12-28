@@ -26,7 +26,7 @@ export async function telegramIngress(req:Request,env:RealRuntimeSettings,ctx:Ex
     const key=await realStorageKey(env)
     const accepted=await enqueueRealMessage({db:env.DB,key},{botId:config.botId,ownerId:config.ownerId,message:result.message},now())
     if(accepted.status==="unconfirmed")return fail(503)
-    if(accepted.status==="accepted")ctx.waitUntil(dispatchRealEvents(env,1,now))
+    if(accepted.status==="accepted")ctx.waitUntil(dispatchRealEvents(env,now))
     return fail(204)
   }catch{return fail(503)}
 }
@@ -45,38 +45,36 @@ async function eventPacket(sub:AuthorizedRealSubscription,claim:{requestId:strin
 /** One bounded dispatch tick. No grant/subscription means no attempt is consumed.
  * The same stable event ID is used for every retry. A reply may win the lease
  * while callback delivery is in flight; its state is never overwritten. */
-export async function dispatchRealEvents(env:RealRuntimeSettings,limit=5,now=Date.now):Promise<void>{
+export async function dispatchRealEvents(env:RealRuntimeSettings,now=Date.now):Promise<void>{
   try{
     const config=configured(env)
-    if(!config||!Number.isSafeInteger(limit)||limit<1||limit>5)return
+    if(!config)return
     const key=await realStorageKey(env)
-    for(let i=0;i<limit;i++){
-      const sub=await readAuthorizedRealSubscription(env,now())
-      if(!sub)return
-      const claim=await claimRealEvent({db:env.DB,key},sub.grant,now())
-      if(!claim)return
-      let outcome:"success"|"retryable"|"failed"="retryable"
-      try{
-        if(claim.botId!==config.botId||claim.ownerId!==config.ownerId)outcome="failed"
-        else{
-          const packet=await eventPacket(sub,claim,now())
-          if(await stillAuthorizedRealSubscription(env,sub,now())&&
+    const sub=await readAuthorizedRealSubscription(env,now())
+    if(!sub)return
+    const claim=await claimRealEvent({db:env.DB,key},sub.grant,now())
+    if(!claim)return
+    let outcome:"success"|"retryable"|"failed"="retryable"
+    try{
+      if(claim.botId!==config.botId||claim.ownerId!==config.ownerId)outcome="failed"
+      else{
+        const packet=await eventPacket(sub,claim,now())
+        if(await stillAuthorizedRealSubscription(env,sub,now())&&
+          await activeRealClaim(env.DB,claim.requestId,claim.token,sub.grant,"event_sending",now())){
+          await assertPublicCallbackDns(env.CALLBACK_ORIGIN!)
+          // Recheck local deadline and durable claim after asynchronous DNS.
+          if(now()<claim.expiresAt&&await stillAuthorizedRealSubscription(env,sub,now())&&
             await activeRealClaim(env.DB,claim.requestId,claim.token,sub.grant,"event_sending",now())){
-            await assertPublicCallbackDns(env.CALLBACK_ORIGIN!)
-            // Recheck local deadline and durable claim after asynchronous DNS.
-            if(now()<claim.expiresAt&&await stillAuthorizedRealSubscription(env,sub,now())&&
-              await activeRealClaim(env.DB,claim.requestId,claim.token,sub.grant,"event_sending",now())){
-              const response=await fetch(sub.target.url,{method:"POST",...packet,redirect:"manual",signal:AbortSignal.timeout(8000)})
-              await response.body?.cancel()
-              outcome=response.ok?"success":response.status===429||response.status>=500?"retryable":"failed"
-              if(response.status===410)await env.DB.prepare("DELETE FROM real_subscription WHERE slot=1 AND id=? AND grant_id=? AND client_id=? AND sealed=?")
-                .bind(sub.id,sub.grant.grantId,sub.grant.clientId,sub.sealed).run()
-            }
+            const response=await fetch(sub.target.url,{method:"POST",...packet,redirect:"manual",signal:AbortSignal.timeout(8000)})
+            await response.body?.cancel()
+            outcome=response.ok?"success":response.status===429||response.status>=500?"retryable":"failed"
+            if(response.status===410)await env.DB.prepare("DELETE FROM real_subscription WHERE slot=1 AND id=? AND grant_id=? AND client_id=? AND sealed=?")
+              .bind(sub.id,sub.grant.grantId,sub.grant.clientId,sub.sealed).run()
           }
         }
-      }catch{/* No raw provider error or payload; same-ID retry is bounded. */}
-      await finishRealEvent(env.DB,claim.requestId,claim.token,outcome,now())
-    }
+      }
+    }catch{/* No raw provider error or payload; same-ID retry is bounded. */}
+    await finishRealEvent(env.DB,claim.requestId,claim.token,outcome,now())
   }catch{console.warn("epops.real_dispatch_unconfirmed")}
 }
 const toolResult=(accepted:boolean,text:string)=>({isError:!accepted,content:[{type:"text",text}]})
@@ -108,5 +106,5 @@ export async function replyRealMessage(env:RealRuntimeSettings,grant:MessageGran
 /** Even when transport is disabled, an invoked maintenance trigger may wipe
  * expired payloads. Missing migration fails closed; no production Cron here. */
 export async function maintainRealMessages(env:RealRuntimeSettings,now=Date.now):Promise<void>{
-  try{await sweepRealMessages(env.DB,now());await sweepRealSubscription(env,now());await dispatchRealEvents(env,5,now)}catch{console.warn("epops.real_maintenance_unconfirmed")}
+  try{await sweepRealMessages(env.DB,now());await sweepRealSubscription(env,now());await dispatchRealEvents(env,now)}catch{console.warn("epops.real_maintenance_unconfirmed")}
 }

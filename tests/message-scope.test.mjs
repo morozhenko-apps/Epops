@@ -20,9 +20,10 @@ test("Grant recheck denies ambiguity, expired grant, wrong scope/resource or mis
   const grant={grantId:"fixturegrant",clientId:"fixtureclient"},now=1700000000000
   const row={id:grant.grantId,userId:MESSAGE_SUBJECT,clientId:grant.clientId,scope:["message"],resource:origin+"/api",redirectUri:redirect,expiresAt:now/1000+60}
   const client={clientId:grant.clientId,tokenEndpointAuthMethod:"none",redirectUris:[redirect]}
-  const helper=(items=[row],c=client,cursor)=>({async listUserGrants(subject,options){assert.equal(subject,MESSAGE_SUBJECT);assert.deepEqual(options,{limit:20});return {items,cursor}},async lookupClient(id){assert.equal(id,grant.clientId);return c}})
+  const helper=(items=[row],c=client,cursor)=>({async listUserGrants(subject,options){assert.equal(subject,MESSAGE_SUBJECT);assert.deepEqual(options,{limit:4});return {items,cursor}},async lookupClient(id){assert.equal(id,grant.clientId);return c}})
   assert.equal(await activeMessageGrant(helper(),grant,origin,now),true)
-  for(const oauth of [helper([]),helper([row,row]),helper([row],client,"continuation"),helper([{...row,scope:["probe"]}]),
+  assert.equal(await activeMessageGrant(helper([row,...[1,2,3].map(n=>({...row,id:"other"+n}))]),grant,origin,now),true)
+  for(const oauth of [helper([]),helper([row,row]),helper([row],client,"continuation"),helper(Array(5).fill(row)),helper([{...row,scope:["probe"]}]),
     helper([{...row,userId:"owner"}]),helper([{...row,resource:origin+"/wrong"}]),helper([{...row,redirectUri:redirect+"/other"}]),
     helper([{...row,expiresAt:now/1000}]),helper([row],null),helper([row],{...client,redirectUris:[redirect,"https://other.invalid"]}),
     {async listUserGrants(){throw Error("unavailable")}}])
