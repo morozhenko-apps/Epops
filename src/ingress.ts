@@ -34,7 +34,7 @@ export async function inspectTelegram(
       return { status: 400 }
     if (m?.chat?.type !== "private" || m.chat.id !== owner ||
         m.from?.id !== owner || m.from.is_bot !== false || m.sender_chat ||
-        m.forward_origin || m.via_bot || m.business_connection_id ||
+        m.forward_origin || m.via_bot || m.business_connection_id || m.is_topic_message || m.message_thread_id!==undefined || m.ephemeral_message_id!==undefined || m.receiver_user!==undefined ||
         typeof m.text !== "string" || !m.text.trim()) return { status: 204 }
     if (!Number.isSafeInteger(m.message_id) || m.message_id <= 0)
       return { status: 400 }
