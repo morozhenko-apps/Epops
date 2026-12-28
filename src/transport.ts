@@ -1,5 +1,6 @@
 import { catalog, fields, eventName, replyName, signingKey, signedDelivery } from "./events.ts"
 import { boundedBody, CHALLENGE_LIMIT } from "./bounded-body.ts"
+import { assertPublicCallbackDns } from "./public-callback-dns.ts"
 import { callbackMode, captureProviderOrigin, providerOrigin } from "./callback-origin.ts"
 
 export type Settings = {
@@ -40,6 +41,7 @@ async function post(env:Settings,target:Target,id:string,eventId:string,value:ob
     const old = await signedDelivery(await signingKey(target.previous),id,eventId,value,now)
     packet.headers["webhook-signature"] += " "+old.headers["webhook-signature"]
   }
+  await assertPublicCallbackDns(env.CALLBACK_ORIGIN)
   return fetch(target.url,{method:"POST",...packet,redirect:"manual",signal:AbortSignal.timeout(8000)})
 }
 const versions = ["2025-03-26","2025-06-18","2025-11-25"]
