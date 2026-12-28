@@ -32,7 +32,7 @@ request goes to the fixture hostname. The deployment command in bundle is dry-ru
    bytes in standard base64). Use a password manager. Neither belongs in vars or Git.
 4. Provision the native `PROBE_ADMISSION_LIMIT` rate-limit binding in the ignored staging configuration before pairing, with a reviewed finite admission budget. Missing or unavailable admission fails closed. This is a per-location operational limit, not a global quota. Dynamic registration admits only the configured owner redirect and public PKCE clients; registrations expire after one hour. Public OAuth discovery and anonymous MCP authentication challenges remain available without enabling pairing. Incoming OAuth/MCP request bodies are capped at 256 KiB and challenge responses at 4 KiB, measured from actual streamed bytes. No live gate runs until the exact callback origin and connection-time outbound validation are verified.
 5. Connect ORIGIN/api as a private OAuth plugin with dynamic registration and probe
-   scope. Verify the approval page origin before entering OWNER_KEY. Confirm event
+   scope. Verify the approval page origin before entering OWNER_KEY. The consent page uses `strict-origin`: browser form POST must retain the exact same-origin `Origin` header, while referrer paths and query parameters remain suppressed. Do not accept `Origin: null` or cross-origin form submissions. Confirm event
    discovery. Ask the Dot to subscribe to epops.message.received and call
    epops_reply once with request_id and text exactly as received. Never request
    automatic approval of unrelated actions.
