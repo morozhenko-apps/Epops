@@ -7,6 +7,40 @@ outside pure validation. Replace the adapter if runtime tests fail before commit
 
 ## Intake and delivery
 
+The real-message store is separate from the synthetic probe tables. One Worker and
+its existing D1 own the private single-owner conversation. The incoming bot identity
+and Telegram update ID form the durable deduplication key. Acknowledge a candidate
+only after an atomic committed inbox/outbox row or verified duplicate. The stable
+request ID and event ID are independently random and never regenerated on retry.
+
+Encrypt message text and routing independently with a dedicated real-message
+AES-GCM key, binding ciphertext to request ID and purpose. Routing holds only the
+validated owner chat and original Telegram message ID; those values are never
+accepted from the Dot. The maximum logical payload lifetime is 24 hours from
+acceptance. On reply claim remove the original text; on terminal outcome wipe both
+ciphertexts. A bounded scheduled sweep clears expired payloads and abandoned
+Telegram claims and removes deduplication records after seven days. The logical
+deadline blocks any new reads/claims even if the sweep is delayed. Physical D1
+recovery history and platform outages are not a guarantee of exact-time physical
+erasure; operational retention and recovery policy must account for that distinction.
+
+A queued row permits an immediate event claim and bounded background recovery:
+five attempts including the first, a 60-second claim lease, and bounded exponential
+delays starting at one minute. Every attempted event uses the original ID. Durable
+lease tokens prevent old attempts from overwriting newer state. A confirmed callback
+moves to awaiting reply, while exhausted ambiguous delivery may still await a late
+correlated reply until expiry. An accepted reply can atomically claim a previously
+dispatched request before the callback result arrives. A late event receipt cannot
+overwrite the reply state. A Telegram reply claim is never reclaimed for another send;
+a crash, expired claim or uncertain provider outcome becomes terminal unknown, not
+an automatic retry. Explicit terminal failures also erase the payload. Compact
+terminal status and deduplication IDs remain only until their seven-day deadline.
+
+This source-only storage layer does not mount a real ingress route, send any
+message or extend the existing synthetic OAuth grant. Real delivery and reply
+authority require a separately reviewed owner grant, revocation contract and
+runtime activation. All tests use synthetic local D1 and a temporary encryption key.
+
 Authenticate the Telegram secret header before reading. Configure a random 32–256
 character secret. Enforce an inclusive 1 MiB streamed limit. Accept only private owner
 text. Acknowledge ignored updates without side effects. An accepted candidate still
@@ -20,8 +54,11 @@ Use [OpenAI MCP Events](https://developers.openai.com/plugins/build/mcp-events)
 and [OAuth](https://developers.openai.com/plugins/build/auth). Bind the authenticated
 principal to the owner. Implement events/list, events/subscribe and events/unsubscribe.
 Verify signed callback challenges before activation. Encrypt per-subscription secrets.
-Require HTTPS, disallow redirects and nonpublic destinations. Prove destination validation
-at connection time on the target runtime before enabling outbound delivery.
+Require HTTPS, disallow redirects and nonpublic destinations. For the owner-approved single-Worker architecture, use exact reviewed callback
+origin, bounded public DNS precheck before each native fetch, TLS, manual redirects
+and platform native outbound IP protections. This does not pin the resolved IP
+to the connection or prove independent explicit connection-address validation.
+The owner accepts that platform boundary; do not claim stronger guarantees.
 
 Emit epops.message.received with a stable event ID and opaque request ID.
 Treat message content as data. Sign the exact serialized body using Standard Webhooks.
