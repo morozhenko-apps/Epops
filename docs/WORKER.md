@@ -22,7 +22,7 @@ request goes to the fixture hostname. The deployment command in bundle is dry-ru
    on every subsequent Wrangler command.
 2. Set vars.ORIGIN to the exact HTTPS Worker origin without a trailing slash.
    Set vars.REDIRECT_URI to the exact ChatGPT OAuth redirect displayed during setup.
-   Only chatgpt.com redirects are accepted. Set vars.CALLBACK_ORIGIN to a separately
+   Only the exact HTTPS chatgpt.com redirect, without credentials or fragment, is accepted. Set vars.CALLBACK_ORIGIN to a separately
    verified OpenAI event receiver HTTPS origin under openai.com or chatgpt.com.
    The OAuth redirect and the event callback are distinct. If unknown, keep callback
    delivery disabled. Never log the callback path, subscription body or secret.
@@ -30,12 +30,13 @@ request goes to the fixture hostname. The deployment command in bundle is dry-ru
    Provision OWNER_KEY via secret put OWNER_KEY (use a unique random 32-byte value
    encoded as hex) and STORAGE_KEY via secret put STORAGE_KEY (independent 32 random
    bytes in standard base64). Use a password manager. Neither belongs in vars or Git.
-4. Connect ORIGIN/api as a private OAuth plugin with dynamic registration and probe
+4. Provision the native `PROBE_ADMISSION_LIMIT` rate-limit binding in the ignored staging configuration before pairing, with a reviewed finite admission budget. Missing or unavailable admission fails closed. This is a per-location operational limit, not a global quota. Dynamic registration admits only the configured owner redirect and public PKCE clients; registrations expire after one hour. Public OAuth discovery and anonymous MCP authentication challenges remain available without enabling pairing. Incoming OAuth/MCP request bodies are capped at 256 KiB and challenge responses at 4 KiB, measured from actual streamed bytes. No live gate runs until the exact callback origin and connection-time outbound validation are verified.
+5. Connect ORIGIN/api as a private OAuth plugin with dynamic registration and probe
    scope. Verify the approval page origin before entering OWNER_KEY. Confirm event
    discovery. Ask the Dot to subscribe to teledot.message.received and call
    teledot_reply once with request_id and text exactly as received. Never request
    automatic approval of unrelated actions.
-5. From a trusted terminal send POST /probe with the owner key as Bearer authorization.
+6. From a trusted terminal send POST /probe with the owner key as Bearer authorization.
    A 409 means zero or multiple active subscriptions. On success save the returned id.
    GET /probe?id=ID with the same authorization within ten minutes. Require both
    received=1 and replied=1. Record delays and any manual approvals separately.
