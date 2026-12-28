@@ -12,6 +12,9 @@
 | OAuth | Wrong resource, exact redirect, issuer, missing owner configuration or limiter, oversized bodies | No grant or invalid redirect; discovery remains available; limits enforced before parsing |
 | OAuth | RFC 9207 approval, denial and validated protocol error | Matching issuer in resource/AS metadata and both response kinds; exact stable callback, preserved state, no code on error |
 | OAuth-only | Callback origin absent | OAuth and discovery work; event subscription and delivery remain closed |
+| Real OAuth | Explicit message singleton, probe token, mixed or disabled scope | Separate owner subject and exact stored consent; no automatic upgrade or cross-scope access |
+| Real grant | Revoked/expired grant, missing client, wrong resource, ambiguous listing | No challenge or background send authority; provider KV propagation limitation remains documented |
+| Real subscription | Concurrent verification, renewal failure, unsubscribe in flight | Independent grant-bound slot, exact CAS receipt, no takeover or stale activation |
 | OAuth browser consent | Same-origin HTML form, null or foreign Origin | Strict-origin policy retains exact Origin without full Referer; null and foreign origins rejected before consent consumption |
 | MCP | Oversized verification response | No subscription activated |
 | MCP | Wrong principal, expired subscription, invalid challenge or redirect | No application data sent |
