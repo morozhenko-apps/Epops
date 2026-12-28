@@ -44,7 +44,7 @@ const versions = ["2025-03-26","2025-06-18","2025-11-25"]
 export async function rpc(env:Settings,method:string,p:any) {
   switch(method) {
     case "initialize": return {protocolVersion:versions.includes(p.protocolVersion)?p.protocolVersion:versions.at(-1),
-      capabilities:{events:{},tools:{}},serverInfo:{name:"teledot",version:"0.1.0"}}
+      capabilities:{events:{},tools:{}},serverInfo:{name:"epops",version:"0.1.0"}}
     case "ping": return {}
     case "events/list": return {events:[catalog]}
     case "tools/list": return {tools:[{name:replyName,description:"Echo a pending synthetic probe marker.",inputSchema:fields}]}

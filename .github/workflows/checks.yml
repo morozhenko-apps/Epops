@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: teledot-pr-${{ github.event.pull_request.number }}
+  group: epops-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
   contracts:

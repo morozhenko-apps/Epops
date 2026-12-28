@@ -6,9 +6,9 @@ import { signedDelivery, signingKey } from "../src/events.ts"
 
 const key = Buffer.alloc(32,7)
 const delivery = {mode:"webhook",url:fixtureUrl}
-const identity = {name:"teledot.message.received",arguments:{},delivery}
+const identity = {name:"epops.message.received",arguments:{},delivery}
 const sub = {...identity,delivery:{...delivery,secret:"whsec_"+key.toString("base64")}}
-const response = data => ({name:"teledot_reply",arguments:data})
+const response = data => ({name:"epops_reply",arguments:data})
 function receiver({headers:h,body}) {
   const id = h["webhook-id"]
   const sig = createHmac("sha256",key).update([id,h["webhook-timestamp"],body].join(".")).digest("base64")
@@ -23,7 +23,7 @@ function receiver({headers:h,body}) {
 test("signed receipt and correlated tool reply are independent",async()=>{
   const {call,emit} = probe("owner",receiver)
   assert.equal((await call("owner","events/list")).events[0].name,identity.name)
-  assert.equal((await call("owner","tools/list")).tools[0].name,"teledot_reply")
+  assert.equal((await call("owner","tools/list")).tools[0].name,"epops_reply")
   await call("owner","events/subscribe",sub)
   const a = await emit(), b = await emit()
   assert.deepEqual(a.status(),{received:true,reply:undefined})
