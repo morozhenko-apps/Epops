@@ -30,7 +30,7 @@ request goes to the fixture hostname. The deployment command in bundle is dry-ru
    Provision OWNER_KEY via secret put OWNER_KEY (use a unique random 32-byte value
    encoded as hex) and STORAGE_KEY via secret put STORAGE_KEY (independent 32 random
    bytes in standard base64). Use a password manager. Neither belongs in vars or Git.
-4. Connect ORIGIN/mcp as a private OAuth plugin with dynamic registration and probe
+4. Connect ORIGIN/api as a private OAuth plugin with dynamic registration and probe
    scope. Verify the approval page origin before entering OWNER_KEY. Confirm event
    discovery. Ask the Dot to subscribe to teledot.message.received and call
    teledot_reply once with request_id and text exactly as received. Never request
@@ -54,3 +54,15 @@ alone cannot revoke grants. A lost storage key requires clean re-pairing.
 
 Production requires durable retries, revocation propagation, rate and body limits,
 runtime egress review, Telegram routing and an independent live acceptance run.
+
+## Dedicated custom domain
+
+Choose an unused hostname in your Cloudflare zone. In wrangler.local.jsonc set
+`routes` to `[{"pattern":"dot.example.com","custom_domain":true}]`, replacing
+the example hostname. Disable `workers_dev` and `preview_urls`. Set `vars.ORIGIN`
+to the HTTPS origin without a path. The Worker owns the entire hostname so OAuth
+discovery and authorization can use root-level routes. Register the MCP endpoint
+at `https://dot.example.com/api`. An anonymous POST should return 401 and the
+protected resource metadata should advertise that exact endpoint. Leave owner
+access disabled until the redirect URI is verified. Remove the custom domain
+from the Worker to detach the hostname during teardown.
