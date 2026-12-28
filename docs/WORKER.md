@@ -23,11 +23,9 @@ request goes to the fixture hostname. The deployment command in bundle is dry-ru
    corresponding bindings. Do not commit resource IDs. Use --config wrangler.local.jsonc
    on every subsequent Wrangler command.
 2. Set vars.ORIGIN to the exact HTTPS Worker origin without a trailing slash.
-   Set vars.REDIRECT_URI to the exact ChatGPT OAuth redirect displayed during setup.
-   Only the exact HTTPS chatgpt.com redirect, without credentials or fragment, is accepted. Set vars.CALLBACK_ORIGIN to a separately
+   Set vars.REDIRECT_URI to the [stable ChatGPT OAuth redirect](https://developers.openai.com/plugins/build/auth#redirect-url), `https://chatgpt.com/connector_platform_oauth_redirect`. This probe uses the pinned provider RFC 9207 issuer-identification contract: protected-resource authorization server and AS issuer match ORIGIN exactly, and successful and validated error redirects carry that same issuer. Require that exact callback, never a path prefix or arbitrary registered redirect. Set vars.CALLBACK_ORIGIN to a separately
    verified OpenAI event receiver HTTPS origin under openai.com or chatgpt.com.
-   The OAuth redirect and the event callback are distinct. If unknown, keep callback
-   delivery disabled. Never log the callback path, subscription body or secret.
+   The OAuth redirect and the event callback are distinct. OAuth-only pairing can be exercised before CALLBACK_ORIGIN is provisioned. If unknown, event subscription and delivery remain fail-closed; do not infer a callback from the OAuth URI. Never log the callback path, subscription body or secret.
 3. Apply d1 migrations apply DB --remote on this empty staging database. Run deploy.
    Provision OWNER_KEY via secret put OWNER_KEY (use a unique random 32-byte value
    encoded as hex) and STORAGE_KEY via secret put STORAGE_KEY (independent 32 random

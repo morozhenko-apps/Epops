@@ -7,7 +7,7 @@ import {createHash,randomBytes,createHmac} from "node:crypto"
 
 test("Worker OAuth + D1 + signed synthetic event + correlated reply",async t=>{
   const origin="https://epops.example.org"
-  const redirect="https://chatgpt.com/connector/oauth/fixture"
+  const redirect="https://chatgpt.com/connector_platform_oauth_redirect"
   const owner=randomBytes(32).toString("hex")
   const key=randomBytes(32)
   let data, oversizedChallenge=false, verificationCalls=0
@@ -37,7 +37,10 @@ test("Worker OAuth + D1 + signed synthetic event + correlated reply",async t=>{
   assert.equal((await send("/probe")).status,403)
   assert.equal((await json("/api",{})).status,401)
   assert.equal((await json("/mcp",{})).status,404)
-  assert.equal((await (await send("/.well-known/oauth-protected-resource/api")).json()).resource,origin+"/api")
+  const prm=await (await send("/.well-known/oauth-protected-resource/api")).json()
+  const as=await (await send("/.well-known/oauth-authorization-server")).json()
+  assert.equal(prm.resource,origin+"/api");assert.deepEqual(prm.authorization_servers,[origin]);assert.equal(as.issuer,origin)
+  assert.equal(as.authorization_response_iss_parameter_supported,true)
   assert.equal((await json("/register",{client_name:"Fixture",redirect_uris:["https://other.invalid/callback"],token_endpoint_auth_method:"none"})).status,400)
   assert.equal((await json("/register",{client_name:"Fixture",redirect_uris:[redirect],token_endpoint_auth_method:"client_secret_basic"})).status,400)
   assert.equal((await send("/register",{method:"POST",body:"x".repeat(262145),headers:{"content-type":"application/json"}})).status,413)
@@ -49,14 +52,28 @@ test("Worker OAuth + D1 + signed synthetic event + correlated reply",async t=>{
   const authorization={...args,response_type:"code",scope:"probe",state:"abc",
     code_challenge_method:"S256",code_challenge:createHash("sha256").update(verifier).digest("base64url")}
   const wrongAudience=await send("/authorize?"+new URLSearchParams({...authorization,resource:origin+"/other"}))
-  assert.notEqual(wrongAudience.status,200)
+  assert.equal(wrongAudience.status,302)
+  const wrong=new URL(wrongAudience.headers.get("Location"));assert.equal(wrong.origin+wrong.pathname,redirect)
+  assert.equal(wrong.searchParams.get("iss"),origin);assert.equal(wrong.searchParams.get("state"),"abc")
+  assert.equal(wrong.searchParams.get("error"),"invalid_target");assert.equal(wrong.searchParams.has("code"),false)
+  const invalidRedirect=await send("/authorize?"+new URLSearchParams({...authorization,redirect_uri:redirect+"/other"}))
+  assert.equal(invalidRedirect.status,400);assert.equal(invalidRedirect.headers.has("Location"),false)
+  const denialPage=await send("/authorize?"+new URLSearchParams({...authorization,state:"deny-state"}))
+  assert.equal(denialPage.status,200)
+  const denialHandle=(await denialPage.text()).match(/name="handle" value="([^"]+)"/)[1]
+  const denial=await send("/authorize",{method:"POST",headers:{origin,cookie:denialPage.headers.get("set-cookie").split(";")[0]},body:new URLSearchParams({handle:denialHandle,decision:"deny"})})
+  assert.equal(denial.status,302);const denied=new URL(denial.headers.get("Location"))
+  assert.equal(denied.origin+denied.pathname,redirect);assert.equal(denied.searchParams.get("iss"),origin)
+  assert.equal(denied.searchParams.get("error"),"access_denied");assert.equal(denied.searchParams.get("state"),"deny-state");assert.equal(denied.searchParams.has("code"),false)
   const page=await send("/authorize?"+new URLSearchParams(authorization))
   assert.equal(page.status,200)
   const handle=(await page.text()).match(/name="handle" value="([^"]+)"/)[1]
   const consent=await send("/authorize",{method:"POST",headers:{origin,cookie:page.headers.get("set-cookie").split(";")[0]},
     body:new URLSearchParams({handle,key:owner,decision:"approve"})})
   assert.equal(consent.status,302)
-  const code=new URL(consent.headers.get("location")).searchParams.get("code")
+  const accepted=new URL(consent.headers.get("location"));assert.equal(accepted.origin+accepted.pathname,redirect)
+  assert.equal(accepted.searchParams.get("iss"),origin);assert.equal(accepted.searchParams.get("state"),"abc");assert.equal(accepted.searchParams.has("error"),false)
+  const code=accepted.searchParams.get("code")
   const deniedToken=await send("/token",{method:"POST",body:new URLSearchParams({...args,resource:origin+"/other",code,code_verifier:verifier,grant_type:"authorization_code"})})
   assert.equal(deniedToken.status,400)
   const token=await send("/token",{method:"POST",body:new URLSearchParams({...args,code,code_verifier:verifier,grant_type:"authorization_code"})})
@@ -95,7 +112,7 @@ test("Unconfigured probe and unavailable admission leave discovery inert",async 
   const bundle=await build({entryPoints:["src/worker.ts"],external:["cloudflare:workers"],bundle:true,format:"esm",write:false,target:"es2022"})
   const mf=new Miniflare({modules:true,script:bundle.outputFiles[0].text,compatibilityDate:"2026-06-01",
     compatibilityFlags:["global_fetch_strictly_public"],kvNamespaces:["OAUTH_KV"],d1Databases:["DB"],
-    bindings:{ORIGIN:origin,OWNER_KEY:randomBytes(32).toString("hex"),REDIRECT_URI:"https://chatgpt.com/connector/oauth/fixture"},
+    bindings:{ORIGIN:origin,OWNER_KEY:randomBytes(32).toString("hex"),REDIRECT_URI:"https://chatgpt.com/connector_platform_oauth_redirect"},
     outboundService:async()=>{throw Error("unexpected outbound")}})
   t.after(()=>mf.dispose())
   assert.equal((await mf.dispatchFetch(origin+"/.well-known/oauth-protected-resource/api")).status,200)
@@ -108,7 +125,7 @@ test("Unconfigured probe and unavailable admission leave discovery inert",async 
 })
 
 test("Native admission denies excess DCR before registration storage",async t=>{
-  const origin="https://epops.example.org", redirect="https://chatgpt.com/connector/oauth/fixture"
+  const origin="https://epops.example.org", redirect="https://chatgpt.com/connector_platform_oauth_redirect"
   const bundle=await build({entryPoints:["src/worker.ts"],external:["cloudflare:workers"],bundle:true,format:"esm",write:false,target:"es2022"})
   const mf=new Miniflare({modules:true,script:bundle.outputFiles[0].text,compatibilityDate:"2026-06-01",
     compatibilityFlags:["global_fetch_strictly_public"],kvNamespaces:["OAUTH_KV"],d1Databases:["DB"],
@@ -123,4 +140,34 @@ test("Native admission denies excess DCR before registration storage",async t=>{
   const previous=(await kv.list()).keys.map(x=>x.name).sort()
   assert.equal((await register()).status,429)
   assert.deepEqual((await kv.list()).keys.map(x=>x.name).sort(),previous)
+})
+
+test("OAuth-only pairing with no callback or storage key leaves subscription and delivery closed",async t=>{
+  const origin="https://epops.example.org", redirect="https://chatgpt.com/connector_platform_oauth_redirect",owner=randomBytes(32).toString("hex")
+  const bundle=await build({entryPoints:["src/worker.ts"],external:["cloudflare:workers"],bundle:true,format:"esm",write:false,target:"es2022"})
+  let outbound=0
+  const mf=new Miniflare({modules:true,script:bundle.outputFiles[0].text,compatibilityDate:"2026-06-01",
+    compatibilityFlags:["global_fetch_strictly_public"],kvNamespaces:["OAUTH_KV"],d1Databases:["DB"],
+    ratelimits:{PROBE_ADMISSION_LIMIT:{namespace_id:"1003",simple:{limit:100,period:60}}},bindings:{ORIGIN:origin,OWNER_KEY:owner,REDIRECT_URI:redirect},
+    outboundService:async()=>{outbound++;throw Error("unexpected outbound")}})
+  t.after(()=>mf.dispose())
+  const db=await mf.getD1Database("DB")
+  await db.exec(readFileSync("migrations/0001_probe.sql","utf8").replaceAll("\n"," ").replaceAll(";",";\n").trim())
+  const send=(path,init={})=>mf.dispatchFetch(origin+path,{redirect:"manual",...init})
+  const json=(path,payload,headers={})=>send(path,{method:"POST",headers:{"content-type":"application/json",...headers},body:JSON.stringify(payload)})
+  const client=await json("/register",{client_name:"Fixture",redirect_uris:[redirect],token_endpoint_auth_method:"none"});assert.equal(client.status,201)
+  const {client_id}=await client.json(), verifier=randomBytes(48).toString("base64url")
+  const args={client_id,redirect_uri:redirect,resource:origin+"/api"}
+  const page=await send("/authorize?"+new URLSearchParams({...args,response_type:"code",scope:"probe",state:"oauth-only",code_challenge_method:"S256",code_challenge:createHash("sha256").update(verifier).digest("base64url")}));assert.equal(page.status,200)
+  const handle=(await page.text()).match(/name="handle" value="([^"]+)"/)[1]
+  const approve=await send("/authorize",{method:"POST",headers:{origin,cookie:page.headers.get("set-cookie").split(";")[0]},body:new URLSearchParams({handle,key:owner,decision:"approve"})});assert.equal(approve.status,302)
+  const location=new URL(approve.headers.get("Location"));assert.equal(location.searchParams.get("iss"),origin)
+  const token=await send("/token",{method:"POST",body:new URLSearchParams({...args,code:location.searchParams.get("code"),code_verifier:verifier,grant_type:"authorization_code"})});assert.equal(token.status,200)
+  const auth={authorization:"Bearer "+(await token.json()).access_token}
+  const call=async(method,params={})=>(await json("/api",{jsonrpc:"2.0",id:1,method,params},auth)).json()
+  const name=(await call("events/list")).result.events[0].name
+  assert.ok((await call("events/subscribe",{name,arguments:{},delivery:{mode:"webhook",url:"https://fixture.openai.com/test",secret:"whsec_"+randomBytes(32).toString("base64")}})).error)
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM subscriptions").first()).n,0)
+  assert.equal((await send("/probe",{method:"POST",headers:{authorization:"Bearer "+owner}})).status,409)
+  assert.equal(outbound,0)
 })
