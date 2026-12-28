@@ -10,7 +10,7 @@ test("Worker OAuth + D1 + signed synthetic event + correlated reply",async t=>{
   const redirect="https://chatgpt.com/connector_platform_oauth_redirect"
   const owner=randomBytes(32).toString("hex")
   const key=randomBytes(32)
-  let data, oversizedChallenge=false, verificationCalls=0
+  let data, oversizedChallenge=false, verificationCalls=0, denyDns=false, dnsCalls=0, redirectChallenge=false, callbackCalls=0
   const bundle=await build({entryPoints:["src/worker.ts"],external:["cloudflare:workers"],bundle:true,format:"esm",write:false,target:"es2022"})
   const mf=new Miniflare({
     modules:true,script:bundle.outputFiles[0].text,compatibilityDate:"2026-06-01",
@@ -19,12 +19,20 @@ test("Worker OAuth + D1 + signed synthetic event + correlated reply",async t=>{
     bindings:{ORIGIN:origin,OWNER_KEY:owner,REDIRECT_URI:redirect,
       STORAGE_KEY:randomBytes(32).toString("base64"),CALLBACK_ORIGIN:"https://fixture.openai.com",CALLBACK_DELIVERY_ENABLED:"true"},
     outboundService:async req=>{
-      assert.equal(req.url,"https://fixture.openai.com/test")
+      const destination=new URL(req.url)
+      if(destination.origin==="https://cloudflare-dns.com"){
+        assert.equal(destination.pathname,"/dns-query");assert.equal(destination.searchParams.get("name"),"fixture.openai.com")
+        const type=Number(destination.searchParams.get("type"));assert.ok([1,28].includes(type));dnsCalls++
+        return new Response(JSON.stringify({Status:0,TC:false,Question:[{name:"fixture.openai.com.",type}],
+          Answer:[{name:"fixture.openai.com.",type,TTL:30,data:type===1?(denyDns?"127.0.0.1":"8.8.8.8"):"2606:4700::1111"}]}),
+          {headers:{"content-type":"application/dns-json"}})
+      }
+      assert.equal(req.url,"https://fixture.openai.com/test");callbackCalls++
       const body=await req.text(),h=req.headers
       const mac=createHmac("sha256",key).update([h.get("webhook-id"),h.get("webhook-timestamp"),body].join(".")).digest("base64")
       assert.equal(h.get("webhook-signature"),"v1,"+mac)
       const event=JSON.parse(body)
-      if(event.type==="verification"){verificationCalls++;return Response.json({challenge:event.challenge,padding:oversizedChallenge?"x".repeat(4096):""})}
+      if(event.type==="verification"){verificationCalls++;if(redirectChallenge)return new Response(null,{status:302,headers:{location:"https://other.invalid/private"}});return Response.json({challenge:event.challenge,padding:oversizedChallenge?"x".repeat(4096):""})}
       data=event.data
       return Response.json({})
     }
@@ -94,16 +102,30 @@ test("Worker OAuth + D1 + signed synthetic event + correlated reply",async t=>{
   const identity={name,arguments:{},delivery:{mode:"webhook",url:"https://fixture.openai.com/test"}}
   const subscribe={...identity,delivery:{...identity.delivery,secret:"whsec_"+key.toString("base64")}}
   assert.ok((await call("events/subscribe",{...subscribe,delivery:{...subscribe.delivery,url:"https://other.invalid"}})).error)
+  denyDns=true
+  assert.ok((await call("events/subscribe",subscribe)).error)
+  assert.equal(verificationCalls,0);assert.equal(dnsCalls,2)
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM subscriptions").first()).n,0)
+  denyDns=false
   oversizedChallenge=true
   assert.ok((await call("events/subscribe",subscribe)).error)
   assert.equal((await db.prepare("SELECT count(*) AS n FROM subscriptions").first()).n,0)
   assert.equal(verificationCalls,1)
   oversizedChallenge=false
+  redirectChallenge=true
+  assert.ok((await call("events/subscribe",subscribe)).error)
+  assert.equal(verificationCalls,2)
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM subscriptions").first()).n,0)
+  redirectChallenge=false
   assert.ok((await call("events/subscribe",subscribe)).result?.id)
   assert.equal((await send("/api",{method:"POST",body:"x".repeat(262145),headers:{...auth,"content-type":"application/json"}})).status,413)
   const headers={authorization:"Bearer "+owner}
+  const before=callbackCalls;denyDns=true
+  assert.equal((await send("/probe",{method:"POST",headers})).status,400)
+  assert.equal(callbackCalls,before)
+  denyDns=false
   const result=await (await send("/probe",{method:"POST",headers})).json()
-  assert.equal(result.received,true)
+  assert.equal(result.received,true);assert.equal(dnsCalls,12);assert.equal(callbackCalls,before+1)
   const status=async()=> (await send("/probe?id="+result.id,{headers})).json()
   assert.deepEqual(await status(),{received:1,replied:0})
   assert.equal((await call("tools/call",{name:"epops_reply",arguments:data})).result.isError,false)
