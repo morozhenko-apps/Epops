@@ -43,6 +43,29 @@ request goes to the fixture hostname. The deployment command in bundle is dry-ru
    A transport acknowledgement alone does not pass. Stop monitoring and confirm a
    subsequent probe returns 409. Do not resend a timed-out probe blindly.
 
+## Callback-origin discovery (capture only)
+
+Before authorizing any outgoing callback, enable only `CALLBACK_CAPTURE_ENABLED`
+while `CALLBACK_DELIVERY_ENABLED` is absent/false and no callback origin or
+storage key is provisioned. The authenticated owner requests one synthetic
+subscription. Validate the existing event contract and HTTPS OpenAI/ChatGPT
+hostname, record only its canonical origin in the fixed `probe:callback-origin:v1`
+KV slot for ten minutes, and return the normal callback verification failure.
+No subscription is activated, no challenge or event is sent, and no callback
+URL path, query, secret or payload is retained. A previously observed valid
+origin in the slot is not intentionally overwritten or extended; KV is not an
+atomic compare-and-set. The owner independently reviews the exact origin via
+restricted Wrangler KV readback; never use this observation as automatic
+outbound authority. Disable capture after the review. The slot expires on its
+own; no public read route is introduced.
+
+Delivery is a separate explicit default-OFF control: `CALLBACK_DELIVERY_ENABLED`
+requires capture OFF, an exact reviewed origin and the independent storage key.
+Do not enable it for a live callback until the separate public DNS precheck
+and outbound security gate are implemented and reviewed. Cloudflare's deployed
+global fetch IP protections are distinct from explicit connection-address
+pinning; the approved synthetic trial must not claim the latter.
+
 ## Limits and rollback
 
 This is a manual single-owner probe. Subscription ciphertext includes callback URL
