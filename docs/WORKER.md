@@ -92,9 +92,10 @@ runtime egress review, Telegram routing and an independent live acceptance run.
 
 ## Dedicated custom domain
 
-Choose an unused hostname in your Cloudflare zone. In wrangler.local.jsonc set
-`routes` to `[{"pattern":"dot.example.com","custom_domain":true}]`, replacing
-the example hostname. Disable `workers_dev` and `preview_urls`. Set `vars.ORIGIN`
+Choose an unused hostname in your Cloudflare zone. Attach the custom domain through
+the dashboard only after verifying no existing route, origin or DNS conflict.
+Do not declare or overwrite an existing custom-domain route in a non-interactive
+Wrangler deployment. Disable `workers_dev` and `preview_urls`. Set `vars.ORIGIN`
 to the HTTPS origin without a path. The Worker owns the entire hostname so OAuth
 discovery and authorization can use root-level routes. Register the MCP endpoint
 at `https://dot.example.com/api`. An anonymous POST should return 401 and the

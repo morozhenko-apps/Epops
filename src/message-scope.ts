@@ -5,6 +5,7 @@ export type OwnerScope="probe"|"message"
 export const PROBE_SUBJECT="owner"
 export const MESSAGE_SUBJECT="owner-message"
 export type MessageGrant={grantId:string,clientId:string}
+const MAX_GRANT_RESULTS=4
 const identifier=(s:unknown):s is string=>typeof s==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(s)
 export function exactOwnerScope(value:unknown,realEnabled:boolean):OwnerScope|null{
   if(!Array.isArray(value)||value.length!==1)return null
@@ -19,8 +20,8 @@ const exactAudience=(value:unknown,resource:string)=>value===resource||
 export async function activeMessageGrant(oauth:OAuthHelpers,grant:MessageGrant,origin:string,now=Date.now()):Promise<boolean>{
   try{
     if(!identifier(grant.grantId)||!identifier(grant.clientId)||!Number.isSafeInteger(now)||now<=0)return false
-    const list=await oauth.listUserGrants(MESSAGE_SUBJECT,{limit:20})
-    if(list.cursor||!Array.isArray(list.items)||list.items.length>20)return false
+    const list=await oauth.listUserGrants(MESSAGE_SUBJECT,{limit:MAX_GRANT_RESULTS})
+    if(list.cursor||!Array.isArray(list.items)||list.items.length>MAX_GRANT_RESULTS)return false
     const rows=list.items.filter(row=>row.id===grant.grantId)
     if(rows.length!==1)return false
     const row=rows[0]

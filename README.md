@@ -7,7 +7,7 @@ Each owner runs a separate Cloudflare Worker. The proposed design uses MCP Event
 for requests and an MCP tool for replies. No central Epops service is planned.
 
 **Pre-alpha.** Includes the Telegram ingress validator and an [offline signed MCP event probe](docs/PROBE.md).
-A [staging Worker](docs/WORKER.md) exercises OAuth and D1 with synthetic markers. Telegram routing is pending. Availability of event-triggered tasks and tool
+A [staging Worker](docs/WORKER.md) exercises OAuth and D1 with synthetic markers. Private text routing is implemented behind explicit default-OFF gates; live Telegram acceptance remains separate. See the [personal deployment guide](docs/PERSONAL_SETUP.md). Availability of event-triggered tasks and tool
 approvals on the target account must be tested. Provider usage limits apply.
 
 ## Run locally
