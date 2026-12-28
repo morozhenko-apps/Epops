@@ -5,14 +5,14 @@ Each owner runs a separate Cloudflare Worker. The proposed design uses MCP Event
 for requests and an MCP tool for replies. No central TeleDot service is planned.
 
 **Pre-alpha.** Includes the Telegram ingress validator and an [offline signed MCP event probe](docs/PROBE.md).
-There is no deployable bot yet. Availability of event-triggered tasks and tool
+A [staging Worker](docs/WORKER.md) exercises OAuth and D1 with synthetic markers. Telegram routing is pending. Availability of event-triggered tasks and tool
 approvals on the target account must be tested. Provider usage limits apply.
 
 ## Run locally
 
-Use Node.js matching [.node-version](.node-version). Run `npm test` from the
-repository root. The current suite needs no dependencies, accounts or credentials.
-It executes TypeScript via Node's type stripping and does not type-check it.
+Use Node.js matching [.node-version](.node-version). Run `npm ci --ignore-scripts`, `npm run check`, `npm test` and `npm run bundle` from the
+repository root. The current suite needs no cloud accounts or credentials.
+It executes TypeScript via Node's type stripping with a separate strict type check.
 
 ## Contribute
 

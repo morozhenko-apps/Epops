@@ -1,0 +1,56 @@
+# Synthetic Worker acceptance
+
+This isolated build sends only random markers. No Telegram token, real messages or
+production data. Deploy to a disposable account or dedicated resources only after
+owner approval. No deploy job runs in CI.
+
+## Local verification
+
+Use the pinned Node version. Run npm ci --ignore-scripts, npm run check, npm test
+and npm run bundle. The Worker test uses real OAuth code flow with S256 and a
+browser-bound approval, local KV and D1, and a simulated outbound receiver. No
+request goes to the fixture hostname. The deployment command in bundle is dry-run.
+
+## Private staging
+
+1. Authenticate Wrangler with the intended account and check wrangler whoami.
+   Run commands with the project-local npx --no-install wrangler. Create a dedicated
+   D1 database (d1 create teledot-probe) and KV namespace (kv namespace create OAUTH_KV).
+   Work in an ignored .wrangler/stage directory or a private checkout. Copy wrangler.jsonc
+   to wrangler.local.jsonc alongside the original. Set database_id and KV id on the
+   corresponding bindings. Do not commit resource IDs. Use --config wrangler.local.jsonc
+   on every subsequent Wrangler command.
+2. Set vars.ORIGIN to the exact HTTPS Worker origin without a trailing slash.
+   Set vars.REDIRECT_URI to the exact ChatGPT OAuth redirect displayed during setup.
+   Only chatgpt.com redirects are accepted. Set vars.CALLBACK_ORIGIN to a separately
+   verified OpenAI event receiver HTTPS origin under openai.com or chatgpt.com.
+   The OAuth redirect and the event callback are distinct. If unknown, keep callback
+   delivery disabled. Never log the callback path, subscription body or secret.
+3. Apply d1 migrations apply DB --remote on this empty staging database. Run deploy.
+   Provision OWNER_KEY via secret put OWNER_KEY (use a unique random 32-byte value
+   encoded as hex) and STORAGE_KEY via secret put STORAGE_KEY (independent 32 random
+   bytes in standard base64). Use a password manager. Neither belongs in vars or Git.
+4. Connect ORIGIN/mcp as a private OAuth plugin with dynamic registration and probe
+   scope. Verify the approval page origin before entering OWNER_KEY. Confirm event
+   discovery. Ask the Dot to subscribe to teledot.message.received and call
+   teledot_reply once with request_id and text exactly as received. Never request
+   automatic approval of unrelated actions.
+5. From a trusted terminal send POST /probe with the owner key as Bearer authorization.
+   A 409 means zero or multiple active subscriptions. On success save the returned id.
+   GET /probe?id=ID with the same authorization within ten minutes. Require both
+   received=1 and replied=1. Record delays and any manual approvals separately.
+   A transport acknowledgement alone does not pass. Stop monitoring and confirm a
+   subsequent probe returns 409. Do not resend a timed-out probe blindly.
+
+## Limits and rollback
+
+This is a manual single-owner probe. Subscription ciphertext includes callback URL
+and signing keys. D1 also holds opaque IDs, synthetic markers and flags. Expired
+records are swept on the next probe. Grant revocation is not yet linked to subscription
+cleanup. Unsubscribe first, disconnect the plugin, remove the staging Worker and
+dispose of its dedicated KV and D1 after confirming their identities. On an incident
+disable the Worker first. Never reuse these stores for production. A code rollback
+alone cannot revoke grants. A lost storage key requires clean re-pairing.
+
+Production requires durable retries, revocation propagation, rate and body limits,
+runtime egress review, Telegram routing and an independent live acceptance run.
