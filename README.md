@@ -1,5 +1,7 @@
 # Epops
 
+<img src="assets/epops-large.svg" alt="Epops logo" width="112">
+
 A self-hosted bridge between a private Telegram bot and an existing ChatGPT Dot.
 Each owner runs a separate Cloudflare Worker. The proposed design uses MCP Events
 for requests and an MCP tool for replies. No central Epops service is planned.
@@ -13,6 +15,9 @@ approvals on the target account must be tested. Provider usage limits apply.
 Use Node.js matching [.node-version](.node-version). Run `npm ci --ignore-scripts`, `npm run check`, `npm test` and `npm run bundle` from the
 repository root. The current suite needs no cloud accounts or credentials.
 It executes TypeScript via Node's type stripping with a separate strict type check.
+
+The project icon is available as [SVG](assets/epops-large.svg),
+[1024px PNG](assets/epops-large.png), and [compact 512px PNG](assets/epops-compact.png).
 
 ## Contribute
 
