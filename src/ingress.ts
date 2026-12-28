@@ -16,7 +16,7 @@ export async function inspectTelegram(
   if (!reader) return { status: 400 }
   try {
     let bytes = 0
-    const decoder = new TextDecoder("utf-8", { fatal: true })
+    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false })
     let raw = ""
     for (;;) {
       const { value, done } = await reader.read()
