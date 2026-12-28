@@ -1,5 +1,6 @@
 import { OAuthProvider, type OAuthHelpers } from "@cloudflare/workers-oauth-provider"
 import { rpc, probe, type Settings } from "./transport.ts"
+import { BodyLimitError, boundedRequest } from "./bounded-body.ts"
 
 type Env = Settings & {
   OAUTH_KV: KVNamespace
@@ -7,10 +8,25 @@ type Env = Settings & {
   ORIGIN: string
   REDIRECT_URI: string
   OWNER_KEY: string
+  PROBE_ADMISSION_LIMIT?: { limit(input: { key: string }): Promise<{ success: boolean }> }
 }
-const fail = (status:number) => new Response(null,{status})
+const fail = (status:number) => new Response(null,{status,headers:{"Cache-Control":"no-store"}})
+function pairingConfigured(env:Env) {
+  if (typeof env.OWNER_KEY!=="string" || !/^[a-f0-9]{64}$/.test(env.OWNER_KEY)) return false
+  try {
+    const redirect=new URL(env.REDIRECT_URI)
+    return redirect.origin==="https://chatgpt.com" && !redirect.username && !redirect.password && !redirect.hash
+  } catch { return false }
+}
+async function admission(env:Env,key:string):Promise<Response|null> {
+  if (!pairingConfigured(env) || typeof env.PROBE_ADMISSION_LIMIT?.limit!=="function") return fail(503)
+  try {
+    const result=await env.PROBE_ADMISSION_LIMIT.limit({key})
+    return result?.success===true?null:fail(result?.success===false?429:503)
+  } catch { return fail(503) }
+}
 function matches(env:Env,value:unknown) {
-  if(typeof value!=="string" || !env.OWNER_KEY || env.OWNER_KEY.length<40) return false
+  if(typeof value!=="string" || !pairingConfigured(env)) return false
   const encode = (s:string)=>new TextEncoder().encode(s)
   const a=encode(env.OWNER_KEY), b=encode(value)
   return a.length===b.length && crypto.subtle.timingSafeEqual(a,b)
@@ -19,7 +35,7 @@ async function authorize(req:Request,env:Env) {
   const oauth = env.OAUTH_PROVIDER
   if(req.method==="GET"){
     const auth = await oauth.parseAuthRequest(req)
-    if(auth.redirectUri!==env.REDIRECT_URI || new URL(auth.redirectUri).origin!=="https://chatgpt.com" ||
+    if(auth.redirectUri!==env.REDIRECT_URI || auth.resource!==env.ORIGIN+"/api" ||
        !auth.codeChallenge || auth.codeChallengeMethod!=="S256") return fail(403)
     const details = await oauth.describeConsent(auth)
     const consent = await oauth.beginConsent(auth)
@@ -72,9 +88,16 @@ export default {
     try {
       const url=new URL(req.url)
       if(url.origin!==env.ORIGIN || url.protocol!=="https:") return fail(403)
+      if(["/register","/authorize","/token"].includes(url.pathname)){
+        const denied=await admission(env,url.pathname)
+        if(denied) return denied
+        req=await boundedRequest(req)
+      }
       if(url.pathname==="/probe"){
         const token=req.headers.get("Authorization")
         if(!token?.startsWith("Bearer ") || !matches(env,token.slice(7))) return fail(403)
+        const denied=await admission(env,"probe")
+        if(denied) return denied
         if(req.method==="POST") return await probe(env)
         if(req.method!=="GET") return fail(405)
         const row=await env.DB.prepare("SELECT received,replied FROM probes WHERE id=? AND expires>?")
@@ -83,19 +106,28 @@ export default {
       }
       const provider = new OAuthProvider<Env>({
         apiRoute:"/api",authorizeEndpoint:"/authorize",tokenEndpoint:"/token",
-        clientRegistrationEndpoint:"/register", scopesSupported:["probe"],requiredScopes:["probe"],
+        clientRegistrationEndpoint:"/register", clientRegistrationTTL:3600,
+        clientRegistrationCallback({clientMetadata}){
+          const redirects=clientMetadata.redirect_uris
+          if(!Array.isArray(redirects)||redirects.length!==1||redirects[0]!==env.REDIRECT_URI||
+             clientMetadata.token_endpoint_auth_method!=="none") return {code:"invalid_client_metadata"}
+        },
+        scopesSupported:["probe"],requiredScopes:["probe"],
         resourceMetadata:{resource:env.ORIGIN+"/api",authorization_servers:[env.ORIGIN]},
         apiHandler:{async fetch(request,bindings,context){
-          const verified = context as unknown as {props?:{role:string},auth?:{scope:string[]}}
+          const verified = context as unknown as {props?:{role:string},auth?:{scope:string[],audience:string,userId?:string}}
           if(new URL(request.url).pathname!=="/api" || verified.props?.role!=="owner" ||
-            !verified.auth?.scope.includes("probe")) return fail(403)
-          return mcp(request,bindings)
+            !verified.auth?.scope.includes("probe") || verified.auth.audience!==bindings.ORIGIN+"/api" ||
+            verified.auth.userId!=="owner") return fail(403)
+          const denied=await admission(bindings,"mcp")
+          if(denied) return denied
+          return mcp(await boundedRequest(request),bindings)
         }},
         defaultHandler:{async fetch(request,bindings){
           return new URL(request.url).pathname==="/authorize"?authorize(request,bindings):fail(404)
         }}
       })
       return await provider.fetch(req,env,ctx)
-    } catch {return fail(400)}
+    } catch(e) {return fail(e instanceof BodyLimitError?413:400)}
   }
 }

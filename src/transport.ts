@@ -1,4 +1,5 @@
 import { catalog, fields, eventName, replyName, signingKey, signedDelivery } from "./events.ts"
+import { boundedBody, CHALLENGE_LIMIT } from "./bounded-body.ts"
 
 export type Settings = {
   DB: D1Database
@@ -83,7 +84,7 @@ export async function rpc(env:Settings,method:string,p:any) {
   try {
     const res = await post(env,target,id,uuid(),{type:"verification",challenge})
     if(!res.ok) throw Error()
-    const value = (await res.json<{challenge:string}>()).challenge
+    const value = JSON.parse(new TextDecoder("utf-8",{fatal:true,ignoreBOM:false}).decode(await boundedBody(res,CHALLENGE_LIMIT))).challenge
     if(typeof value!=="string" || bytes(value).length!==challenge.length ||
       !crypto.subtle.timingSafeEqual(bytes(value),bytes(challenge))) throw Error()
   } catch {throw Error("callback")}
