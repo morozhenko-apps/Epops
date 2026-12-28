@@ -82,12 +82,12 @@ export default {
         return row?Response.json(row,{headers:{"Cache-Control":"no-store"}}):fail(404)
       }
       const provider = new OAuthProvider<Env>({
-        apiRoute:"/mcp",authorizeEndpoint:"/authorize",tokenEndpoint:"/token",
+        apiRoute:"/api",authorizeEndpoint:"/authorize",tokenEndpoint:"/token",
         clientRegistrationEndpoint:"/register", scopesSupported:["probe"],requiredScopes:["probe"],
-        resourceMetadata:{resource:env.ORIGIN+"/mcp",authorization_servers:[env.ORIGIN]},
+        resourceMetadata:{resource:env.ORIGIN+"/api",authorization_servers:[env.ORIGIN]},
         apiHandler:{async fetch(request,bindings,context){
           const verified = context as unknown as {props?:{role:string},auth?:{scope:string[]}}
-          if(new URL(request.url).pathname!=="/mcp" || verified.props?.role!=="owner" ||
+          if(new URL(request.url).pathname!=="/api" || verified.props?.role!=="owner" ||
             !verified.auth?.scope.includes("probe")) return fail(403)
           return mcp(request,bindings)
         }},

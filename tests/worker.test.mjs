@@ -34,12 +34,14 @@ test("Worker OAuth + D1 + signed synthetic event + correlated reply",async t=>{
   const send=(path,init={})=>mf.dispatchFetch(origin+path,{redirect:"manual",...init})
   const json=(path,payload,headers={})=>send(path,{method:"POST",headers:{"content-type":"application/json",...headers},body:JSON.stringify(payload)})
   assert.equal((await send("/probe")).status,403)
-  assert.equal((await json("/mcp",{})).status,401)
+  assert.equal((await json("/api",{})).status,401)
+  assert.equal((await json("/mcp",{})).status,404)
+  assert.equal((await (await send("/.well-known/oauth-protected-resource/api")).json()).resource,origin+"/api")
   const client=await json("/register",{client_name:"Fixture",redirect_uris:[redirect],token_endpoint_auth_method:"none"})
   assert.equal(client.status,201)
   const {client_id}=await client.json()
   const verifier=randomBytes(48).toString("base64url")
-  const args={client_id,redirect_uri:redirect,resource:origin+"/mcp"}
+  const args={client_id,redirect_uri:redirect,resource:origin+"/api"}
   const page=await send("/authorize?"+new URLSearchParams({...args,response_type:"code",scope:"probe",state:"abc",
     code_challenge_method:"S256",code_challenge:createHash("sha256").update(verifier).digest("base64url")}))
   assert.equal(page.status,200)
@@ -52,7 +54,7 @@ test("Worker OAuth + D1 + signed synthetic event + correlated reply",async t=>{
   assert.equal(token.status,200)
   const auth={authorization:"Bearer "+(await token.json()).access_token}
   const call=async(method,params={})=>{
-    const r=await json("/mcp",{jsonrpc:"2.0",id:1,method,params},auth)
+    const r=await json("/api",{jsonrpc:"2.0",id:1,method,params},auth)
     assert.equal(r.status,200)
     return r.json()
   }
