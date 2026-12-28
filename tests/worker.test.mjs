@@ -67,7 +67,13 @@ test("Worker OAuth + D1 + signed synthetic event + correlated reply",async t=>{
   assert.equal(denied.searchParams.get("error"),"access_denied");assert.equal(denied.searchParams.get("state"),"deny-state");assert.equal(denied.searchParams.has("code"),false)
   const page=await send("/authorize?"+new URLSearchParams(authorization))
   assert.equal(page.status,200)
+  assert.equal(page.headers.get("Referrer-Policy"),"strict-origin")
   const handle=(await page.text()).match(/name="handle" value="([^"]+)"/)[1]
+  for(const wrongOrigin of ["null","https://other.invalid",undefined]){
+    const headers={cookie:page.headers.get("set-cookie").split(";")[0]};if(wrongOrigin!==undefined)headers.origin=wrongOrigin
+    const reject=await send("/authorize",{method:"POST",headers,body:new URLSearchParams({handle,key:owner,decision:"approve"})});
+    assert.equal(reject.status,403);assert.equal(reject.headers.has("Location"),false)
+  }
   const consent=await send("/authorize",{method:"POST",headers:{origin,cookie:page.headers.get("set-cookie").split(";")[0]},
     body:new URLSearchParams({handle,key:owner,decision:"approve"})})
   assert.equal(consent.status,302)
