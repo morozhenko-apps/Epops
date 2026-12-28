@@ -1,4 +1,5 @@
 import type { OwnerMessage } from "./ingress.ts"
+import type { MessageGrant } from "./message-scope.ts"
 
 export const PAYLOAD_LIFETIME_MS=24*60*60*1000
 export const DEDUP_LIFETIME_MS=7*PAYLOAD_LIFETIME_MS
@@ -7,11 +8,11 @@ export const MAX_EVENT_ATTEMPTS=5
 export const SWEEP_LIMIT=50
 type Store={db:D1Database,key:CryptoKey}
 type Incoming={botId:number,ownerId:number,message:OwnerMessage}
-type EventClaim={requestId:string,eventId:string,token:string,attempt:number,text:string}
-type ReplyClaim={requestId:string,token:string,ownerId:number,messageId:number}
+type EventClaim={requestId:string,eventId:string,token:string,attempt:number,text:string,acceptedAt:number,expiresAt:number,botId:number,ownerId:number}
+type ReplyClaim={requestId:string,token:string,ownerId:number,messageId:number,botId:number,expiresAt:number}
 type EnqueueResult={status:"accepted",requestId:string,eventId:string}|{status:"duplicate"}|{status:"unconfirmed"}
-type ClaimRow={request_id:string,event_id:string,event_attempts:number,lease_token:string,sealed_text:string}
-type ReplyRow={request_id:string,lease_token:string,sealed_route:string}
+type ClaimRow={request_id:string,event_id:string,event_attempts:number,lease_token:string,sealed_text:string,sealed_route:string,accepted_at_ms:number,expires_at_ms:number,bot_id:number}
+type ReplyRow={request_id:string,lease_token:string,sealed_route:string,expires_at_ms:number,bot_id:number}
 type Outcome="success"|"retryable"|"failed"
 type ReplyOutcome="replied"|"failed"|"unknown"
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
@@ -19,6 +20,7 @@ const textEncoder=new TextEncoder()
 const safeId=(n:unknown):n is number=>typeof n==="number"&&Number.isSafeInteger(n)&&n>=0
 const positiveId=(n:unknown):n is number=>safeId(n)&&n>0
 const validTime=(n:unknown):n is number=>positiveId(n)&&n<=Number.MAX_SAFE_INTEGER-DEDUP_LIFETIME_MS
+const validGrant=(g:MessageGrant)=>typeof g?.grantId==="string"&&typeof g.clientId==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(g.grantId)&&/^[A-Za-z0-9_-]{1,128}$/.test(g.clientId)
 const validUuid=(s:unknown):s is string=>typeof s==="string"&&uuid.test(s)
 const validText=(s:unknown):s is string=>typeof s==="string"&&!!s.trim()&&textEncoder.encode(s).length<=1024*1024
 const validKey=(key:CryptoKey)=>key?.type==="secret"&&key.algorithm.name==="AES-GCM"&&("length" in key.algorithm)&&key.algorithm.length===256&&key.usages.includes("encrypt")&&key.usages.includes("decrypt")
@@ -66,22 +68,24 @@ export async function enqueueRealMessage(store:Store,input:Incoming,now:number):
 
 /** Atomic selection and lease acquisition. A stale event lease is recoverable
  * up to the attempt cap. Every claim returns the original request/event IDs. */
-export async function claimRealEvent(store:Store,now:number):Promise<EventClaim|null>{
-  if(!validTime(now)||!validKey(store.key))throw Error("store")
+export async function claimRealEvent(store:Store,grant:MessageGrant,now:number):Promise<EventClaim|null>{
+  if(!validTime(now)||!validKey(store.key)||!validGrant(grant))throw Error("store")
   const token=crypto.randomUUID()
   const row=await store.db.prepare(`UPDATE real_messages SET state='event_sending',event_attempts=event_attempts+1,
-    next_attempt_at_ms=NULL,lease_token=?,lease_until_ms=?
+    next_attempt_at_ms=NULL,lease_token=?,lease_until_ms=?,dispatch_grant_id=?,dispatch_client_id=?
     WHERE request_id=(SELECT request_id FROM real_messages WHERE expires_at_ms>? AND accepted_at_ms<=? AND event_attempts<?
+    AND ((event_attempts=0 AND dispatch_grant_id IS NULL AND dispatch_client_id IS NULL) OR (dispatch_grant_id=? AND dispatch_client_id=?))
     AND ((state='queued' AND next_attempt_at_ms<=?) OR (state='event_sending' AND lease_until_ms<=?))
     ORDER BY COALESCE(next_attempt_at_ms,lease_until_ms),accepted_at_ms,request_id LIMIT 1)
-    RETURNING request_id,event_id,event_attempts,lease_token,sealed_text`)
-    .bind(token,now+CLAIM_LEASE_MS,now,now,MAX_EVENT_ATTEMPTS,now,now).first<ClaimRow>()
+    RETURNING request_id,event_id,event_attempts,lease_token,sealed_text,sealed_route,accepted_at_ms,expires_at_ms,bot_id`)
+    .bind(token,now+CLAIM_LEASE_MS,grant.grantId,grant.clientId,now,now,MAX_EVENT_ATTEMPTS,grant.grantId,grant.clientId,now,now).first<ClaimRow>()
   if(!row)return null
   if(row.lease_token!==token||!validUuid(row.request_id)||!validUuid(row.event_id)||!positiveId(row.event_attempts)||row.event_attempts>MAX_EVENT_ATTEMPTS)throw Error("store")
   try{
     const text=await open(store.key,row.request_id,"text",row.sealed_text)
-    if(!validText(text))throw Error("sealed")
-    return {requestId:row.request_id,eventId:row.event_id,token,attempt:row.event_attempts,text}
+    const route=JSON.parse(await open(store.key,row.request_id,"route",row.sealed_route))
+    if(!validText(text)||!route||Object.keys(route).length!==2||!positiveId(route.ownerId)||!positiveId(route.messageId))throw Error("sealed")
+    return {requestId:row.request_id,eventId:row.event_id,token,attempt:row.event_attempts,text,acceptedAt:row.accepted_at_ms,expiresAt:row.expires_at_ms,botId:row.bot_id,ownerId:route.ownerId}
   }catch{
     await finishRealEvent(store.db,row.request_id,token,"failed",now)
     throw Error("sealed")
@@ -94,7 +98,7 @@ export async function finishRealEvent(db:D1Database,requestId:string,token:strin
   let result:D1Result<unknown>
   if(outcome==="success")result=await db.prepare(`UPDATE real_messages SET state='awaiting_reply',event_confirmed=1,lease_token=NULL,lease_until_ms=NULL
     WHERE request_id=? AND state='event_sending' AND lease_token=? AND expires_at_ms>?`).bind(requestId,token,now).run()
-  else if(outcome==="failed")result=await db.prepare(`UPDATE real_messages SET state='failed',lease_token=NULL,lease_until_ms=NULL,sealed_text=NULL,sealed_route=NULL
+  else if(outcome==="failed")result=await db.prepare(`UPDATE real_messages SET state='failed',lease_token=NULL,lease_until_ms=NULL,sealed_text=NULL,sealed_route=NULL,dispatch_grant_id=NULL,dispatch_client_id=NULL
     WHERE request_id=? AND state='event_sending' AND lease_token=?`).bind(requestId,token).run()
   else result=await db.prepare(`UPDATE real_messages SET
     state=CASE WHEN event_attempts>=? THEN 'awaiting_reply' ELSE 'queued' END,
@@ -107,19 +111,19 @@ export async function finishRealEvent(db:D1Database,requestId:string,token:strin
 /** This private storage primitive is not an authorization boundary. A future
  * runtime must authenticate the dedicated real-message grant before invoking
  * it. Telegram routing is decrypted only after an exact one-time CAS claim. */
-export async function claimRealReply(store:Store,requestId:string,now:number):Promise<ReplyClaim|null>{
-  if(!validTime(now)||!validUuid(requestId)||!validKey(store.key))throw Error("store")
+export async function claimRealReply(store:Store,requestId:string,grant:MessageGrant,now:number):Promise<ReplyClaim|null>{
+  if(!validTime(now)||!validUuid(requestId)||!validKey(store.key)||!validGrant(grant))throw Error("store")
   const token=crypto.randomUUID()
   const row=await store.db.prepare(`UPDATE real_messages SET state='telegram_sending',next_attempt_at_ms=NULL,
     lease_token=?,lease_until_ms=?,sealed_text=NULL
-    WHERE request_id=? AND expires_at_ms>? AND accepted_at_ms<=? AND event_attempts>0 AND state IN ('queued','event_sending','awaiting_reply')
-    RETURNING request_id,lease_token,sealed_route`).bind(token,now+CLAIM_LEASE_MS,requestId,now,now).first<ReplyRow>()
+    WHERE request_id=? AND expires_at_ms>? AND accepted_at_ms<=? AND event_attempts>0 AND dispatch_grant_id=? AND dispatch_client_id=? AND state IN ('queued','event_sending','awaiting_reply')
+    RETURNING request_id,lease_token,sealed_route,expires_at_ms,bot_id`).bind(token,now+CLAIM_LEASE_MS,requestId,now,now,grant.grantId,grant.clientId).first<ReplyRow>()
   if(!row)return null
   if(row.request_id!==requestId||row.lease_token!==token)throw Error("store")
   try{
     const route=JSON.parse(await open(store.key,requestId,"route",row.sealed_route))
     if(!route||Object.keys(route).length!==2||!positiveId(route.ownerId)||!positiveId(route.messageId))throw Error("sealed")
-    return {requestId,token,ownerId:route.ownerId,messageId:route.messageId}
+    return {requestId,token,ownerId:route.ownerId,messageId:route.messageId,botId:row.bot_id,expiresAt:row.expires_at_ms}
   }catch{
     await finishRealReply(store.db,requestId,token,"failed")
     throw Error("sealed")
@@ -130,7 +134,7 @@ export async function claimRealReply(store:Store,requestId:string,now:number):Pr
  * request, and every terminal outcome erases both ciphertexts. */
 export async function finishRealReply(db:D1Database,requestId:string,token:string,outcome:ReplyOutcome):Promise<boolean>{
   if(!validUuid(requestId)||!validUuid(token)||!["replied","failed","unknown"].includes(outcome))throw Error("store")
-  return changes(await db.prepare(`UPDATE real_messages SET state=?,lease_token=NULL,lease_until_ms=NULL,sealed_text=NULL,sealed_route=NULL
+  return changes(await db.prepare(`UPDATE real_messages SET state=?,lease_token=NULL,lease_until_ms=NULL,sealed_text=NULL,sealed_route=NULL,dispatch_grant_id=NULL,dispatch_client_id=NULL
     WHERE request_id=? AND state='telegram_sending' AND lease_token=?`).bind(outcome,requestId,token).run())===1
 }
 
@@ -139,7 +143,7 @@ export async function sweepRealMessages(db:D1Database,now:number,limit=SWEEP_LIM
   if(!validTime(now)||!positiveId(limit)||limit>SWEEP_LIMIT)throw Error("store")
   const result=await db.batch([
     db.prepare(`UPDATE real_messages SET state=CASE WHEN state='telegram_sending' THEN 'unknown' ELSE 'expired' END,
-      next_attempt_at_ms=NULL,lease_token=NULL,lease_until_ms=NULL,sealed_text=NULL,sealed_route=NULL
+      next_attempt_at_ms=NULL,lease_token=NULL,lease_until_ms=NULL,sealed_text=NULL,sealed_route=NULL,dispatch_grant_id=NULL,dispatch_client_id=NULL
       WHERE request_id IN (SELECT request_id FROM real_messages WHERE state IN ('queued','event_sending','awaiting_reply','telegram_sending')
       AND (expires_at_ms<=? OR (state='telegram_sending' AND lease_until_ms<=?)) ORDER BY expires_at_ms LIMIT ?)`).bind(now,now,limit),
     db.prepare(`UPDATE real_messages SET state='awaiting_reply',lease_token=NULL,lease_until_ms=NULL WHERE request_id IN
@@ -149,4 +153,13 @@ export async function sweepRealMessages(db:D1Database,now:number,limit=SWEEP_LIM
       (SELECT request_id FROM real_messages WHERE purge_at_ms<=? ORDER BY purge_at_ms LIMIT ?)`).bind(now,limit)
   ])
   return {erased:changes(result[0],limit),exhausted:changes(result[1],limit),purged:changes(result[2],limit)}
+}
+
+/** Recheck the exact durable lease and payload deadline immediately before
+ * transport. This does not claim to make a remote request atomic with D1. */
+export async function activeRealClaim(db:D1Database,requestId:string,token:string,grant:MessageGrant,kind:"event_sending"|"telegram_sending",now:number):Promise<boolean>{
+  if(!validUuid(requestId)||!validUuid(token)||!validGrant(grant)||!validTime(now))return false
+  const row=await db.prepare(`SELECT request_id FROM real_messages WHERE request_id=? AND lease_token=? AND dispatch_grant_id=? AND dispatch_client_id=?
+    AND state=? AND lease_until_ms>? AND expires_at_ms>?`).bind(requestId,token,grant.grantId,grant.clientId,kind,now,now).first<{request_id:string}>()
+  return row?.request_id===requestId
 }

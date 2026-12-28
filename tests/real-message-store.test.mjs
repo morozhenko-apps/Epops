@@ -7,12 +7,13 @@ import {enqueueRealMessage,claimRealEvent,finishRealEvent,claimRealReply,finishR
   PAYLOAD_LIFETIME_MS,DEDUP_LIFETIME_MS,CLAIM_LEASE_MS,MAX_EVENT_ATTEMPTS} from "../src/real-message-store.ts"
 
 const now=1700000000000
+const grant={grantId:"fixturegrant",clientId:"fixtureclient"}
 const input=(updateId=1,botId=7)=>({botId,ownerId:1234,message:{updateId,messageId:11,text:"Synthetic text"}});
 async function fixture(t){
   const mf=new Miniflare({modules:true,script:"export default {fetch(){return new Response(null)}}",compatibilityDate:"2026-06-01",d1Databases:["DB"]});
   t.after(()=>mf.dispose())
   const db=await mf.getD1Database("DB")
-  for(const name of ["0001_probe.sql","0002_real_messages.sql"])await db.exec(readFileSync("migrations/"+name,"utf8").replaceAll("\n"," ").replaceAll(";",";\n").trim())
+  for(const name of ["0001_probe.sql","0002_real_messages.sql","0004_real_message_grant.sql"])await db.exec(readFileSync("migrations/"+name,"utf8").replaceAll("\n"," ").replaceAll(";",";\n").trim())
   const key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"])
   return {db,key}
 }
@@ -34,6 +35,7 @@ test("Additive migration preserves existing synthetic subscription and probe",as
   const before=await db.prepare("SELECT * FROM probes").all()
   const sub=await db.prepare("SELECT * FROM subscriptions").all()
   await apply("0002_real_messages.sql")
+  await apply("0004_real_message_grant.sql")
   assert.deepEqual((await db.prepare("SELECT * FROM probes").all()).results,before.results)
   assert.deepEqual((await db.prepare("SELECT * FROM subscriptions").all()).results,sub.results)
   assert.equal(await count(db,"real_messages"),0)
@@ -66,63 +68,65 @@ test("Authenticated ingress candidate atomic enqueue, concurrent duplicate and p
   assert.equal((await enqueueRealMessage(store,input(3),0)).status,"unconfirmed")
   const wrongKey=await crypto.subtle.generateKey({name:"AES-GCM",length:128},false,["encrypt","decrypt"])
   assert.equal((await enqueueRealMessage({...store,key:wrongKey},input(3),now)).status,"unconfirmed")
-  await assert.rejects(claimRealEvent({...store,key:wrongKey},now),/store/)
+  await assert.rejects(claimRealEvent({...store,key:wrongKey},grant,now),/store/)
 })
 
 test("Event claim CAS, retries stable ID, expiry recovery, stale completion cannot win",async t=>{
   const store=await fixture(t),accepted=await enqueue(store)
-  const claims=await Promise.all([claimRealEvent(store,now),claimRealEvent(store,now)])
+  const claims=await Promise.all([claimRealEvent(store,grant,now),claimRealEvent(store,grant,now)])
   const first=claims.find(Boolean);assert.equal(claims.filter(Boolean).length,1)
   assert.equal(first.requestId,accepted.requestId);assert.equal(first.eventId,accepted.eventId);assert.equal(first.text,input().message.text)
-  assert.equal(first.attempt,1)
-  assert.equal(await claimRealEvent(store,now+CLAIM_LEASE_MS-1),null)
-  const second=await claimRealEvent(store,now+CLAIM_LEASE_MS)
+  assert.equal(first.attempt,1);assert.equal(first.ownerId,1234);assert.equal(first.botId,7)
+  assert.equal(await claimRealEvent(store,grant,now+CLAIM_LEASE_MS-1),null)
+  assert.equal(await claimRealEvent(store,{grantId:"other",clientId:"other"},now+CLAIM_LEASE_MS),null)
+  const second=await claimRealEvent(store,grant,now+CLAIM_LEASE_MS)
   assert.equal(second.eventId,first.eventId);assert.notEqual(second.token,first.token);assert.equal(second.attempt,2)
   assert.equal(await finishRealEvent(store.db,first.requestId,first.token,"success",now+CLAIM_LEASE_MS),false)
   assert.equal(await finishRealEvent(store.db,second.requestId,second.token,"retryable",now+CLAIM_LEASE_MS),true)
   const due=now+3*CLAIM_LEASE_MS
-  assert.equal(await claimRealEvent(store,due-1),null)
-  const third=await claimRealEvent(store,due)
+  assert.equal(await claimRealEvent(store,grant,due-1),null)
+  const third=await claimRealEvent(store,grant,due)
   assert.equal(third.attempt,3);assert.equal(third.eventId,first.eventId)
   assert.equal(await finishRealEvent(store.db,third.requestId,third.token,"success",due+1),true)
   assert.equal((await row(store.db,accepted.requestId)).event_confirmed,1)
-  assert.equal(await claimRealEvent(store,due+2),null)
+  assert.equal(await claimRealEvent(store,grant,due+2),null)
 })
 
 test("Late reply wins over event receipt, only one Telegram claim and terminal erasure",async t=>{
   const store=await fixture(t),a=await enqueue(store)
-  assert.equal(await claimRealReply(store,a.requestId,now),null)
-  const event=await claimRealEvent(store,now)
-  const claims=await Promise.all([claimRealReply(store,a.requestId,now+1),claimRealReply(store,a.requestId,now+1)])
+  assert.equal(await claimRealReply(store,a.requestId,grant,now),null)
+  const event=await claimRealEvent(store,grant,now)
+  assert.equal(await claimRealReply(store,a.requestId,{grantId:"other",clientId:"other"},now+1),null)
+  const claims=await Promise.all([claimRealReply(store,a.requestId,grant,now+1),claimRealReply(store,a.requestId,grant,now+1)])
   assert.equal(claims.filter(Boolean).length,1)
   const reply=claims.find(Boolean)
   assert.deepEqual({owner:reply.ownerId,message:reply.messageId},{owner:1234,message:11})
   assert.equal((await row(store.db,a.requestId)).sealed_text,null)
   assert.equal(await finishRealEvent(store.db,event.requestId,event.token,"success",now+2),false)
-  assert.equal(await claimRealReply(store,a.requestId,now+2),null)
+  assert.equal(await claimRealReply(store,a.requestId,grant,now+2),null)
   assert.equal(await finishRealReply(store.db,a.requestId,crypto.randomUUID(),"replied"),false)
   assert.equal(await finishRealReply(store.db,a.requestId,reply.token,"replied"),true)
   const result=await row(store.db,a.requestId)
   assert.equal(result.state,"replied");assert.equal(result.sealed_text,null);assert.equal(result.sealed_route,null)
   assert.equal(await finishRealReply(store.db,a.requestId,reply.token,"replied"),false)
-  assert.equal(await claimRealReply(store,a.requestId,now+2),null)
+  assert.equal(await claimRealReply(store,a.requestId,grant,now+2),null)
 })
 
 test("Abandoned Telegram send becomes unknown, explicit failed and unknown outcomes erase",async t=>{
   const store=await fixture(t)
   for(const [id,outcome] of [[1,"unknown"],[2,"failed"],[3,"abandoned"]]){
-    const a=await enqueue(store,input(id),now+id),e=await claimRealEvent(store,now+id)
+    const a=await enqueue(store,input(id),now+id),e=await claimRealEvent(store,grant,now+id)
     assert.equal(e.requestId,a.requestId)
     await finishRealEvent(store.db,e.requestId,e.token,"success",now+id)
-    const claim=await claimRealReply(store,a.requestId,now+id)
+    const claim=await claimRealReply(store,a.requestId,grant,now+id)
     if(outcome==="abandoned"){
-      assert.equal(await claimRealReply(store,a.requestId,now+id+CLAIM_LEASE_MS),null)
+      assert.equal(await claimRealReply(store,a.requestId,grant,now+id+CLAIM_LEASE_MS),null)
       assert.equal((await sweepRealMessages(store.db,now+id+CLAIM_LEASE_MS)).erased,1)
       assert.equal(await finishRealReply(store.db,a.requestId,claim.token,"replied"),false)
     }else assert.equal(await finishRealReply(store.db,a.requestId,claim.token,outcome),true)
     const r=await row(store.db,a.requestId)
     assert.equal(r.state,outcome==="abandoned"?"unknown":outcome);assert.equal(r.sealed_text,null);assert.equal(r.sealed_route,null)
-    assert.equal(await claimRealReply(store,a.requestId,now+id+CLAIM_LEASE_MS),null)
+    assert.equal(await claimRealReply(store,a.requestId,grant,now+id+CLAIM_LEASE_MS),null)
   }
 })
 
@@ -130,31 +134,31 @@ test("Exhausted event attempts remain available only for bounded late reply, exp
   const store=await fixture(t),a=await enqueue(store)
   let current=now
   for(let i=1;i<=MAX_EVENT_ATTEMPTS;i++){
-    const c=await claimRealEvent(store,current);assert.equal(c.attempt,i);assert.equal(c.eventId,a.eventId)
+    const c=await claimRealEvent(store,grant,current);assert.equal(c.attempt,i);assert.equal(c.eventId,a.eventId)
     current+=CLAIM_LEASE_MS
   }
-  assert.equal(await claimRealEvent(store,current),null)
+  assert.equal(await claimRealEvent(store,grant,current),null)
   assert.equal((await sweepRealMessages(store.db,current)).exhausted,1)
   assert.equal((await row(store.db,a.requestId)).state,"awaiting_reply")
-  assert.ok(await claimRealReply(store,a.requestId,current))
+  assert.ok(await claimRealReply(store,a.requestId,grant,current))
   const b=await enqueue(store,input(2),current)
-  const c=await claimRealEvent(store,current)
+  const c=await claimRealEvent(store,grant,current)
   for(let i=1;i<=MAX_EVENT_ATTEMPTS;i++){
-    const next=i===1?c:await claimRealEvent(store,current)
+    const next=i===1?c:await claimRealEvent(store,grant,current)
     assert.equal(next.attempt,i);assert.equal(await finishRealEvent(store.db,next.requestId,next.token,"retryable",current),true)
     current+=CLAIM_LEASE_MS*2**(i-1)
   }
-  assert.equal(await claimRealEvent(store,current),null);assert.equal((await row(store.db,b.requestId)).state,"awaiting_reply")
-  const d=await enqueue(store,input(3),current),event=await claimRealEvent(store,current)
+  assert.equal(await claimRealEvent(store,grant,current),null);assert.equal((await row(store.db,b.requestId)).state,"awaiting_reply")
+  const d=await enqueue(store,input(3),current),event=await claimRealEvent(store,grant,current)
   assert.equal(await finishRealEvent(store.db,d.requestId,event.token,"failed",current),true)
   const r=await row(store.db,d.requestId);assert.equal(r.state,"failed");assert.equal(r.sealed_text,null);assert.equal(r.sealed_route,null)
 })
 
 test("Hard logical deadline, bounded wipe and seven-day dedup purge",async t=>{
   const store=await fixture(t),a=await enqueue(store),b=await enqueue(store,input(2))
-  const e=await claimRealEvent(store,now);assert.ok(e)
+  const e=await claimRealEvent(store,grant,now);assert.ok(e)
   const expired=now+PAYLOAD_LIFETIME_MS
-  assert.equal(await claimRealEvent(store,expired),null);assert.equal(await claimRealReply(store,e.requestId,expired),null)
+  assert.equal(await claimRealEvent(store,grant,expired),null);assert.equal(await claimRealReply(store,e.requestId,grant,expired),null)
   assert.equal((await sweepRealMessages(store.db,expired,1)).erased,1)
   assert.equal((await sweepRealMessages(store.db,expired,1)).erased,1)
   for(const id of [a.requestId,b.requestId]){
@@ -172,10 +176,10 @@ test("Ciphertext tamper and cross-request/purpose swapping fail closed",async t=
   const store=await fixture(t),a=await enqueue(store),b=await enqueue(store,input(2),now+1)
   const other=await row(store.db,b.requestId)
   await store.db.prepare("UPDATE real_messages SET sealed_text=? WHERE request_id=?").bind(other.sealed_text,a.requestId).run()
-  await assert.rejects(claimRealEvent(store,now),/sealed/)
+  await assert.rejects(claimRealEvent(store,grant,now),/sealed/)
   assert.equal((await row(store.db,a.requestId)).state,"failed")
-  const e=await claimRealEvent(store,now+1);assert.equal(e.requestId,b.requestId)
+  const e=await claimRealEvent(store,grant,now+1);assert.equal(e.requestId,b.requestId)
   await store.db.prepare("UPDATE real_messages SET sealed_route=sealed_text WHERE request_id=?").bind(b.requestId).run()
-  await assert.rejects(claimRealReply(store,b.requestId,now+1),/sealed/)
+  await assert.rejects(claimRealReply(store,b.requestId,grant,now+1),/sealed/)
   const r=await row(store.db,b.requestId);assert.equal(r.state,"failed");assert.equal(r.sealed_route,null);assert.equal(r.sealed_text,null)
 })

@@ -5,29 +5,29 @@ import {assertPublicCallbackDns} from "./public-callback-dns.ts"
 import {boundedBody,CHALLENGE_LIMIT} from "./bounded-body.ts"
 import {catalog,eventName,fields,replyName,signingKey,signedDelivery} from "./events.ts"
 
-type Settings={DB:D1Database,ORIGIN:string,OAUTH_PROVIDER:OAuthHelpers,REAL_MESSAGE_ENABLED?:string,
+export type RealSubscriptionSettings={DB:D1Database,ORIGIN:string,OAUTH_PROVIDER:OAuthHelpers,REAL_MESSAGE_ENABLED?:string,
   REAL_STORAGE_KEY?:string,STORAGE_KEY?:string,CALLBACK_ORIGIN?:string,CALLBACK_CAPTURE_ENABLED?:string}
-type Target={url:string,secret:string,previous?:string,rotateUntil?:number}
+export type RealTarget={url:string,secret:string,previous?:string,rotateUntil?:number}
 type Lease={id:string,state:string,sealed:string|null,expires_at_ms:number,claim_token:string}
 const bytes=(s:string)=>new TextEncoder().encode(s)
 const b64=(buffer:ArrayBuffer|Uint8Array)=>btoa(String.fromCharCode(...new Uint8Array(buffer)))
 const decode=(s:string)=>Uint8Array.from(atob(s),x=>x.charCodeAt(0))
 const aad=(id:string)=>bytes("epops:real-subscription:v1:"+id)
 const leaseMs=30000
-function check(env:Settings,dest:unknown){
+function check(env:RealSubscriptionSettings,dest:unknown){
   if(env.REAL_MESSAGE_ENABLED!=="true"||(env.CALLBACK_CAPTURE_ENABLED!==undefined&&env.CALLBACK_CAPTURE_ENABLED!=="false")||
     !env.CALLBACK_ORIGIN||providerOrigin(dest)!==env.CALLBACK_ORIGIN)throw Error("invalid")
 }
-async function keyFor(env:Settings){
+export async function realStorageKey(env:RealSubscriptionSettings){
   const key=env.REAL_STORAGE_KEY
   if(typeof key!=="string"||key===env.STORAGE_KEY||!/^[A-Za-z0-9+/]{43}=$/.test(key)||b64(decode(key))!==key)throw Error("invalid")
   return crypto.subtle.importKey("raw",decode(key),"AES-GCM",false,["encrypt","decrypt"])
 }
-async function seal(key:CryptoKey,id:string,target:Target){
+async function seal(key:CryptoKey,id:string,target:RealTarget){
   const iv=crypto.getRandomValues(new Uint8Array(12))
   return b64(iv)+"."+b64(await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:aad(id)},key,bytes(JSON.stringify(target))))
 }
-async function open(key:CryptoKey,id:string,value:string):Promise<Target>{
+async function open(key:CryptoKey,id:string,value:string):Promise<RealTarget>{
   if(value.length>14000)throw Error("invalid")
   const [iv,cipher,...rest]=value.split(".")
   if(rest.length||!iv||!cipher||decode(iv).length!==12)throw Error("invalid")
@@ -37,10 +37,10 @@ async function open(key:CryptoKey,id:string,value:string):Promise<Target>{
 const idFor=async(grant:MessageGrant,url:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
   bytes(JSON.stringify(["message",grant.grantId,grant.clientId,url])))),b=>b.toString(16).padStart(2,"0")).join("")
 function changed(r:D1Result<unknown>){if(r?.success!==true||![0,1].includes(r.meta.changes))throw Error("store");return r.meta.changes===1}
-async function grantCheck(env:Settings,grant:MessageGrant){
+async function grantCheck(env:RealSubscriptionSettings,grant:MessageGrant){
   if(!await activeMessageGrant(env.OAUTH_PROVIDER,grant,env.ORIGIN))throw Error("invalid")
 }
-async function releaseLease(env:Settings,id:string,token:string){
+async function releaseLease(env:RealSubscriptionSettings,id:string,token:string){
   // Pending has no confirmed target; active renewal leaves old ciphertext.
   await env.DB.batch([
     env.DB.prepare("DELETE FROM real_subscription WHERE slot=1 AND id=? AND claim_token=? AND state='pending'").bind(id,token),
@@ -50,7 +50,7 @@ async function releaseLease(env:Settings,id:string,token:string){
 
 /** Mounted only behind a separately verified message grant. Background sends
  * and real Telegram replies are deliberately absent in this source slice. */
-export async function realRpc(env:Settings,grant:MessageGrant,method:string,p:any){
+export async function realRpc(env:RealSubscriptionSettings,grant:MessageGrant,method:string,p:any){
   if(env.REAL_MESSAGE_ENABLED!=="true")throw Error("invalid")
   switch(method){
     case "initialize":return {protocolVersion:["2025-03-26","2025-06-18","2025-11-25"].includes(p.protocolVersion)?p.protocolVersion:"2025-11-25",
@@ -73,7 +73,7 @@ export async function realRpc(env:Settings,grant:MessageGrant,method:string,p:an
   }
   const ttl=p.ttlMs??3600000
   if(!Number.isSafeInteger(ttl)||ttl<=0)throw Error("invalid")
-  const key=await keyFor(env)
+  const key=await realStorageKey(env)
   await signingKey(d.secret)
   await grantCheck(env,grant)
   const now=Date.now(),token=crypto.randomUUID()
@@ -89,7 +89,7 @@ export async function realRpc(env:Settings,grant:MessageGrant,method:string,p:an
     RETURNING id,state,sealed,expires_at_ms,claim_token`).bind(id,grant.grantId,grant.clientId,token,now+leaseMs,now,now,now,now,now).first<Lease>()
   if(!row||row.id!==id||row.claim_token!==token)throw Error("concurrent")
   try{
-    const target:Target={url:d.url,secret:d.secret}
+    const target:RealTarget={url:d.url,secret:d.secret}
     if(row.state==="active"&&row.sealed){
       const last=await open(key,id,row.sealed)
       if(last.url!==target.url)throw Error("invalid")
@@ -123,4 +123,36 @@ export async function realRpc(env:Settings,grant:MessageGrant,method:string,p:an
     await releaseLease(env,id,token)
     throw Error("callback")
   }
+}
+
+export type AuthorizedRealSubscription={id:string,grant:MessageGrant,target:RealTarget,sealed:string,expiresAt:number}
+export async function readAuthorizedRealSubscription(env:RealSubscriptionSettings,now=Date.now()):Promise<AuthorizedRealSubscription|null>{
+  try{
+    if(env.REAL_MESSAGE_ENABLED!=="true")return null
+    const row=await env.DB.prepare("SELECT id,grant_id,client_id,sealed,expires_at_ms FROM real_subscription WHERE slot=1 AND state='active' AND expires_at_ms>?")
+      .bind(now).first<{id:string,grant_id:string,client_id:string,sealed:string,expires_at_ms:number}>()
+    if(!row||!/^[a-f0-9]{64}$/.test(row.id)||typeof row.sealed!=="string")return null
+    const grant={grantId:row.grant_id,clientId:row.client_id}
+    if(!await activeMessageGrant(env.OAUTH_PROVIDER,grant,env.ORIGIN,now))return null
+    const target=await open(await realStorageKey(env),row.id,row.sealed)
+    check(env,target.url)
+    if(await idFor(grant,target.url)!==row.id)return null
+    await signingKey(target.secret)
+    return {id:row.id,grant,target,sealed:row.sealed,expiresAt:row.expires_at_ms}
+  }catch{return null}
+}
+export async function stillAuthorizedRealSubscription(env:RealSubscriptionSettings,subscription:AuthorizedRealSubscription,now=Date.now()):Promise<boolean>{
+  try{
+    check(env,subscription.target.url)
+    if(subscription.expiresAt<=now||!await activeMessageGrant(env.OAUTH_PROVIDER,subscription.grant,env.ORIGIN,now))return false
+    const row=await env.DB.prepare("SELECT id FROM real_subscription WHERE slot=1 AND state='active' AND id=? AND grant_id=? AND client_id=? AND sealed=? AND expires_at_ms>?")
+      .bind(subscription.id,subscription.grant.grantId,subscription.grant.clientId,subscription.sealed,now).first<{id:string}>()
+    return row?.id===subscription.id
+  }catch{return false}
+}
+
+/** The slot has no durable purpose after expiry; no callback credentials
+ * remain in the active table beyond bounded scheduled cleanup. */
+export async function sweepRealSubscription(env:RealSubscriptionSettings,now:number):Promise<void>{
+  await env.DB.prepare("DELETE FROM real_subscription WHERE slot=1 AND ((state='active' AND expires_at_ms<=?) OR (state='pending' AND claim_until_ms<=?))").bind(now,now).run()
 }

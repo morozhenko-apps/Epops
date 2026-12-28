@@ -1,5 +1,6 @@
-import { AuthorizationError, OAuthProvider, type AuthRequest, type OAuthHelpers } from "@cloudflare/workers-oauth-provider"
+import { AuthorizationError, OAuthProvider, getOAuthApi, type OAuthProviderOptions, type AuthRequest, type OAuthHelpers } from "@cloudflare/workers-oauth-provider"
 import { rpc, probe, type Settings } from "./transport.ts"
+import { telegramIngress, maintainRealMessages, replyRealMessage } from "./real-runtime.ts"
 import { realRpc } from "./real-subscription.ts"
 import { exactOwnerScope, PROBE_SUBJECT, MESSAGE_SUBJECT, verifiedMessageGrant, type MessageGrant } from "./message-scope.ts"
 import { BodyLimitError, boundedRequest } from "./bounded-body.ts"
@@ -13,6 +14,10 @@ type Env = Settings & {
   OWNER_KEY: string
   REAL_MESSAGE_ENABLED?: string
   REAL_STORAGE_KEY?: string
+  REAL_TRANSPORT_ENABLED?: string
+  TELEGRAM_BOT_TOKEN?: string
+  TELEGRAM_OWNER_ID?: string
+  TELEGRAM_WEBHOOK_SECRET?: string
   PROBE_ADMISSION_LIMIT?: { limit(input: { key: string }): Promise<{ success: boolean }> }
 }
 const fail = (status:number) => new Response(null,{status,headers:{"Cache-Control":"no-store"}})
@@ -80,7 +85,7 @@ async function authorize(req:Request,env:Env) {
   approved.headers.set("Location",redirectTo)
   return new Response(null,{status:302,headers:approved.headers})
 }
-async function mcp(req:Request,env:Env,grant?:MessageGrant) {
+async function mcp(req:Request,env:Env,grant?:MessageGrant,clock=Date.now) {
   if(req.method!=="POST") return fail(405)
   if(!req.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) return fail(415)
   const msg = await req.json<any>()
@@ -88,7 +93,7 @@ async function mcp(req:Request,env:Env,grant?:MessageGrant) {
   if(msg.id===undefined) return msg.method.startsWith("notifications/")?fail(202):fail(400)
   const base={id:msg.id,jsonrpc:"2.0"}
   try {
-    return Response.json({...base,result:await (grant?realRpc(env,grant,msg.method,msg.params??{}):rpc(env,msg.method,msg.params??{}))})
+    return Response.json({...base,result:await (grant?(msg.method==="tools/call"?replyRealMessage(env,grant,msg.params??{},clock):realRpc(env,grant,msg.method,msg.params??{})):rpc(env,msg.method,msg.params??{}))})
   } catch(e) {
     const reason = e instanceof Error ? e.message : ""
     const error = reason==="callback" ? {code:-32015,message:"Callback verification failed",data:{reason:"challenge_failed"}} :
@@ -97,7 +102,45 @@ async function mcp(req:Request,env:Env,grant?:MessageGrant) {
     return Response.json({...base,error})
   }
 }
-export default {
+function providerOptions(env:Env,clock=Date.now):OAuthProviderOptions<Env>{
+  return {
+    apiRoute:"/api",authorizeEndpoint:"/authorize",tokenEndpoint:"/token",
+    clientRegistrationEndpoint:"/register", clientRegistrationTTL:3600,
+    clientRegistrationCallback({clientMetadata}){
+      const redirects=clientMetadata.redirect_uris
+      if(!Array.isArray(redirects)||redirects.length!==1||redirects[0]!==env.REDIRECT_URI||
+         clientMetadata.token_endpoint_auth_method!=="none") return {code:"invalid_client_metadata"}
+    },
+    scopesSupported:env.REAL_MESSAGE_ENABLED==="true"?["probe","message"]:["probe"],
+    ...(env.REAL_MESSAGE_ENABLED==="true"?{}:{requiredScopes:["probe"]}),
+    resourceMetadata:{resource:env.ORIGIN+"/api",authorization_servers:[env.ORIGIN]},
+    apiHandler:{async fetch(request,bindings,context){
+      const verified = context as unknown as {props?:{role:string,scope?:string},auth?:{scope:string[],audience:string,userId?:string,token?:string,clientId?:string}}
+      const scope=exactOwnerScope(verified.auth?.scope,bindings.REAL_MESSAGE_ENABLED==="true")
+      if(new URL(request.url).pathname!=="/api"||verified.props?.role!=="owner"||!scope||
+        verified.auth?.audience!==bindings.ORIGIN+"/api"||
+        verified.auth.userId!==(scope==="message"?MESSAGE_SUBJECT:PROBE_SUBJECT))return fail(403)
+      const denied=await admission(bindings,"mcp")
+      if(denied)return denied
+      if(scope==="message"){
+        if(verified.props.scope!=="message")return fail(403)
+        const grant=await verifiedMessageGrant(bindings.OAUTH_PROVIDER,verified.auth,bindings.ORIGIN)
+        if(!grant)return fail(403)
+        return mcp(await boundedRequest(request),bindings,grant,clock)
+  }
+      return mcp(await boundedRequest(request),bindings)
+    }},
+    defaultHandler:{async fetch(request,bindings){
+      return new URL(request.url).pathname==="/authorize"?authorize(request,bindings):fail(404)
+    }}
+  }
+}
+export function createWorker(clock=Date.now){
+  return {
+  async scheduled(_controller:ScheduledController,env:Env,ctx:ExecutionContext){
+    const helpers=getOAuthApi(providerOptions(env,clock),env)
+    ctx.waitUntil(maintainRealMessages({...env,OAUTH_PROVIDER:helpers},clock))
+  },
   async fetch(req:Request,env:Env,ctx:ExecutionContext) {
     try {
       const url=new URL(req.url)
@@ -118,38 +161,14 @@ export default {
           .bind(url.searchParams.get("id"),Date.now()).first()
         return row?Response.json(row,{headers:{"Cache-Control":"no-store"}}):fail(404)
       }
-      const provider = new OAuthProvider<Env>({
-        apiRoute:"/api",authorizeEndpoint:"/authorize",tokenEndpoint:"/token",
-        clientRegistrationEndpoint:"/register", clientRegistrationTTL:3600,
-        clientRegistrationCallback({clientMetadata}){
-          const redirects=clientMetadata.redirect_uris
-          if(!Array.isArray(redirects)||redirects.length!==1||redirects[0]!==env.REDIRECT_URI||
-             clientMetadata.token_endpoint_auth_method!=="none") return {code:"invalid_client_metadata"}
-        },
-        scopesSupported:env.REAL_MESSAGE_ENABLED==="true"?["probe","message"]:["probe"],
-        ...(env.REAL_MESSAGE_ENABLED==="true"?{}:{requiredScopes:["probe"]}),
-        resourceMetadata:{resource:env.ORIGIN+"/api",authorization_servers:[env.ORIGIN]},
-        apiHandler:{async fetch(request,bindings,context){
-          const verified = context as unknown as {props?:{role:string,scope?:string},auth?:{scope:string[],audience:string,userId?:string,token?:string,clientId?:string}}
-          const scope=exactOwnerScope(verified.auth?.scope,bindings.REAL_MESSAGE_ENABLED==="true")
-          if(new URL(request.url).pathname!=="/api"||verified.props?.role!=="owner"||!scope||
-            verified.auth?.audience!==bindings.ORIGIN+"/api"||
-            verified.auth.userId!==(scope==="message"?MESSAGE_SUBJECT:PROBE_SUBJECT))return fail(403)
-          const denied=await admission(bindings,"mcp")
-          if(denied)return denied
-          if(scope==="message"){
-            if(verified.props.scope!=="message")return fail(403)
-            const grant=await verifiedMessageGrant(bindings.OAUTH_PROVIDER,verified.auth,bindings.ORIGIN)
-            if(!grant)return fail(403)
-            return mcp(await boundedRequest(request),bindings,grant)
-          }
-          return mcp(await boundedRequest(request),bindings)
-        }},
-        defaultHandler:{async fetch(request,bindings){
-          return new URL(request.url).pathname==="/authorize"?authorize(request,bindings):fail(404)
-        }}
-      })
+      if(url.pathname==="/telegram"){
+        const helpers=getOAuthApi(providerOptions(env,clock),env)
+        return telegramIngress(req,{...env,OAUTH_PROVIDER:helpers},ctx,clock)
+      }
+      const provider=new OAuthProvider<Env>(providerOptions(env,clock))
       return await provider.fetch(req,env,ctx)
     } catch(e) {return fail(e instanceof BodyLimitError?413:400)}
   }
+  }
 }
+export default createWorker()

@@ -20,7 +20,7 @@ test("project only owner text and routing keys",async()=>{
 test("ignore foreign, group, automated and forwarded updates",async()=>{
   for(const delta of [{from:{id:43,is_bot:false}},{chat:{type:"group",id:42}},
     {chat:{type:"private",id:43}},{from:{id:42,is_bot:true}},{via_bot:{}},
-    {forward_origin:{}},{sender_chat:{}},{text:" "}])
+    {forward_origin:{}},{sender_chat:{}},{is_topic_message:true},{message_thread_id:7},{ephemeral_message_id:7},{receiver_user:{id:42}},{text:" "}])
     assert.equal((await post(encode({...msg,...delta}))).status,204)
 })
 test("invalid inputs",async()=>{

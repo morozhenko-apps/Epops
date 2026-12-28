@@ -1,0 +1,177 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import {readFileSync} from "node:fs"
+import {build} from "esbuild"
+import {Miniflare,Response} from "miniflare"
+import {createHash,createHmac,randomBytes} from "node:crypto"
+import {telegramConfig,sendTelegramReply,validReplyText} from "../src/real-telegram.ts"
+
+const botToken="12345:"+ "x".repeat(32),ownerId=67890,secret="z".repeat(32)
+const config=telegramConfig({TELEGRAM_BOT_TOKEN:botToken,TELEGRAM_OWNER_ID:String(ownerId),TELEGRAM_WEBHOOK_SECRET:secret})
+const route={botId:12345,ownerId,messageId:8}
+const telegramReceipt=(r=route)=>({ok:true,result:{message_id:99,chat:{type:"private",id:r.ownerId},reply_to_message:{message_id:r.messageId}}})
+test("Telegram adapter exact native request, bounded receipt and terminal uncertainty",async()=>{
+  assert.equal(config.botId,12345)
+  for(const override of [{TELEGRAM_BOT_TOKEN:"invalid"},{TELEGRAM_OWNER_ID:"0"},{TELEGRAM_OWNER_ID:"1e2"},{TELEGRAM_WEBHOOK_SECRET:"short"}])
+    assert.equal(telegramConfig({TELEGRAM_BOT_TOKEN:botToken,TELEGRAM_OWNER_ID:String(ownerId),TELEGRAM_WEBHOOK_SECRET:secret,...override}),null)
+  assert.equal(validReplyText("x".repeat(4096)),true);assert.equal(validReplyText("x".repeat(4097)),false)
+  assert.equal(validReplyText(" "),false);assert.equal(validReplyText(null),false)
+  let calls=0
+  const send=response=>async(url,init)=>{
+    calls++;assert.equal(url,"https://api.telegram.org/bot"+botToken+"/sendMessage")
+    assert.equal(init.method,"POST");assert.equal(init.redirect,"manual");assert.ok(init.signal)
+    assert.deepEqual(JSON.parse(init.body),{chat_id:ownerId,text:"synthetic",reply_parameters:{message_id:8,allow_sending_without_reply:false}})
+    if(response instanceof Error)throw response
+    return response
+  }
+  assert.equal(await sendTelegramReply(config,route,"synthetic",send(Response.json(telegramReceipt()))),"replied")
+  for(const [response,outcome] of [
+    [Response.json({ok:false,error_code:429},{status:429}),"failed"],
+    [Response.json({ok:false,error_code:403},{status:403}),"failed"],
+    [Response.json({ok:false,error_code:400},{status:500}),"unknown"],
+    [Response.json({ok:true,result:{message_id:99,chat:{type:"private",id:1},reply_to_message:{message_id:8}}}),"unknown"],
+    [Response.json({ok:true,result:{message_id:99,chat:{type:"private",id:ownerId}}}),"unknown"],
+    [Response.json(telegramReceipt({...route,messageId:9})),"unknown"],
+    [new Response("",{status:302,headers:{location:"https://other.invalid"}}),"unknown"],
+    [new Response("x".repeat(65537),{headers:{"content-type":"application/json"}}),"unknown"],
+    [new Error("timeout"),"unknown"]
+  ])assert.equal(await sendTelegramReply(config,route,"synthetic",send(response)),outcome)
+  const before=calls
+  assert.equal(await sendTelegramReply(config,{...route,ownerId:1},"synthetic",send(Response.json(telegramReceipt()))),"failed")
+  assert.equal(await sendTelegramReply(config,route,"x".repeat(4097),send(Response.json(telegramReceipt()))),"failed")
+  assert.equal(calls,before)
+})
+
+test("Actual Workerd private ingress, stable retry, grant-bound reverse replies and expiry",async t=>{
+  const origin="https://epops.example.org",redirect="https://chatgpt.com/connector_platform_oauth_redirect"
+  const owner=randomBytes(32).toString("hex"),signing=randomBytes(32)
+  // Test-only wrapper controls the injected clock and awaits the actual Worker
+  // waitUntil promises; no production test route or clock binding exists.
+  const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
+    import {createWorker} from "./src/worker.ts";
+    let clock=Date.now();const worker=createWorker(()=>clock);
+    export default {async fetch(req,env,ctx){
+      const path=new URL(req.url).pathname;
+      if(path==="/__fixture/advance"){clock+=Number(await req.text());return new Response(null,{status:204})}
+      if(path==="/__fixture/scheduled"||path==="/telegram"){
+        const pending=[];const testCtx={waitUntil(p){pending.push(p);ctx.waitUntil(p)}};
+        if(path==="/__fixture/scheduled"){await worker.scheduled({},env,testCtx);await Promise.all(pending);return new Response(null,{status:204})}
+        const result=await worker.fetch(req,env,testCtx);await Promise.all(pending);return result;
+      }
+      return worker.fetch(req,env,ctx)
+    }}`},external:["cloudflare:workers"],bundle:true,format:"esm",write:false,target:"es2022"})
+  const deliveries=[],telegram=[]
+  let callbackStatus=200,telegramMode="positive"
+  const mf=new Miniflare({modules:true,script:bundle.outputFiles[0].text,compatibilityDate:"2026-06-01",
+    compatibilityFlags:["global_fetch_strictly_public"],kvNamespaces:["OAUTH_KV"],d1Databases:["DB"],
+    ratelimits:{PROBE_ADMISSION_LIMIT:{namespace_id:"1006",simple:{limit:100,period:60}}},
+    bindings:{ORIGIN:origin,OWNER_KEY:owner,REDIRECT_URI:redirect,
+      STORAGE_KEY:randomBytes(32).toString("base64"),CALLBACK_ORIGIN:"https://fixture.openai.com",CALLBACK_DELIVERY_ENABLED:"true",
+      REAL_STORAGE_KEY:randomBytes(32).toString("base64"),REAL_MESSAGE_ENABLED:"true",REAL_TRANSPORT_ENABLED:"true",
+      TELEGRAM_BOT_TOKEN:botToken,TELEGRAM_OWNER_ID:String(ownerId),TELEGRAM_WEBHOOK_SECRET:secret},
+    outboundService:async req=>{
+      const u=new URL(req.url)
+      if(u.origin==="https://cloudflare-dns.com"){
+        const type=Number(u.searchParams.get("type"));assert.equal(u.searchParams.get("name"),"fixture.openai.com")
+        return new Response(JSON.stringify({Status:0,TC:false,Question:[{name:"fixture.openai.com.",type}],
+          Answer:[{name:"fixture.openai.com.",type,TTL:10,data:type===1?"8.8.8.8":"2606:4700::1111"}]}),
+          {headers:{"content-type":"application/dns-json"}})
+      }
+      if(u.origin==="https://api.telegram.org"){
+        assert.equal(u.pathname,"/bot"+botToken+"/sendMessage")
+        const payload=await req.json();telegram.push(payload)
+        assert.equal(payload.chat_id,ownerId);assert.equal(payload.reply_parameters.allow_sending_without_reply,false)
+        assert.deepEqual(Object.keys(payload).sort(),["chat_id","reply_parameters","text"])
+        if(telegramMode==="unknown")return Response.json(telegramReceipt({ownerId:1,messageId:payload.reply_parameters.message_id}))
+        if(telegramMode==="failed")return Response.json({ok:false,error_code:429},{status:429})
+        return Response.json(telegramReceipt({ownerId,messageId:payload.reply_parameters.message_id}))
+      }
+      assert.equal(req.url,"https://fixture.openai.com/callback")
+      const body=await req.text(),event=JSON.parse(body),h=req.headers
+      const mac=createHmac("sha256",signing).update([h.get("webhook-id"),h.get("webhook-timestamp"),body].join(".")).digest("base64")
+      assert.equal(h.get("webhook-signature"),"v1,"+mac)
+      if(event.type==="verification")return Response.json({challenge:event.challenge})
+      assert.equal(event.eventId,h.get("webhook-id"));deliveries.push(event)
+      return new Response(null,{status:callbackStatus})
+    }})
+  t.after(()=>mf.dispose())
+  const db=await mf.getD1Database("DB")
+  for(const file of ["0001_probe.sql","0002_real_messages.sql","0003_real_subscription.sql","0004_real_message_grant.sql"])
+    await db.exec(readFileSync("migrations/"+file,"utf8").replaceAll("\n"," ").replaceAll(";",";\n").trim())
+  const send=(path,init={})=>mf.dispatchFetch(origin+path,{redirect:"manual",...init})
+  const json=(path,payload,headers={})=>send(path,{method:"POST",headers:{"content-type":"application/json",...headers},body:JSON.stringify(payload)})
+  const rows=async()=> (await db.prepare("SELECT request_id,event_id,update_id,state,event_attempts,sealed_text,sealed_route,dispatch_grant_id FROM real_messages ORDER BY update_id").all()).results
+  const ingress=(updateId,messageId,text="synthetic",header=secret,chat=ownerId)=>json("/telegram",{update_id:updateId,
+    message:{chat:{type:"private",id:chat},from:{id:chat,is_bot:false},message_id:messageId,text}},{"X-Telegram-Bot-Api-Secret-Token":header})
+  const tick=()=>send("/__fixture/scheduled")
+  const advance=ms=>send("/__fixture/advance",{method:"POST",body:String(ms)})
+  const registration=await json("/register",{client_name:"Fixture",redirect_uris:[redirect],token_endpoint_auth_method:"none"})
+  assert.equal(registration.status,201);const client_id=(await registration.json()).client_id
+  const pair=async scope=>{
+    const verifier=randomBytes(48).toString("base64url"),params={client_id,redirect_uri:redirect,resource:origin+"/api",response_type:"code",scope,state:"fixture",
+      code_challenge_method:"S256",code_challenge:createHash("sha256").update(verifier).digest("base64url")}
+    const page=await send("/authorize?"+new URLSearchParams(params));assert.equal(page.status,200)
+    const handle=(await page.text()).match(/name="handle" value="([^"]+)"/)[1]
+    const consent=await send("/authorize",{method:"POST",headers:{origin,cookie:page.headers.get("set-cookie").split(";")[0]},
+      body:new URLSearchParams({handle,key:owner,decision:"approve"})});assert.equal(consent.status,302)
+    const code=new URL(consent.headers.get("Location")).searchParams.get("code")
+    const r=await send("/token",{method:"POST",body:new URLSearchParams({client_id,redirect_uri:redirect,resource:origin+"/api",code,
+      code_verifier:verifier,grant_type:"authorization_code"})});assert.equal(r.status,200);return r.json()
+  }
+  const probe=await pair("probe"),real=await pair("message")
+  const call=async(token,method,params={})=>{
+    const r=await json("/api",{jsonrpc:"2.0",id:1,method,params},{authorization:"Bearer "+token})
+    return {status:r.status,body:r.status===200?await r.json():null}
+  }
+  assert.equal((await ingress(1,11,"synthetic","wrong")).status,403)
+  assert.equal((await ingress(1,11,"synthetic",secret,1)).status,204)
+  assert.equal((await ingress(1,11,"x".repeat(4097))).status,400)
+  assert.equal((await rows()).length,0)
+  // Committed before a subscription exists, yet no dispatch attempt consumed.
+  assert.equal((await ingress(1,11,"first synthetic")).status,204)
+  assert.equal((await rows())[0].event_attempts,0);assert.equal(deliveries.length,0)
+  const identity={name:"epops.message.received",arguments:{},delivery:{mode:"webhook",url:"https://fixture.openai.com/callback"}}
+  const subscribe={...identity,delivery:{...identity.delivery,secret:"whsec_"+signing.toString("base64")}}
+  assert.ok((await call(real.access_token,"events/subscribe",subscribe)).body.result?.id)
+  callbackStatus=503
+  assert.equal((await tick()).status,204);assert.equal(deliveries.length,1)
+  assert.equal((await rows())[0].state,"queued")
+  assert.equal((await ingress(1,11,"duplicate text")).status,204);assert.equal(deliveries.length,1)
+  assert.equal((await advance(59999)).status,204);await tick();assert.equal(deliveries.length,1)
+  callbackStatus=200
+  await advance(1);await tick();assert.equal(deliveries.length,2)
+  assert.deepEqual(deliveries[0],deliveries[1]);assert.equal((await rows())[0].state,"awaiting_reply")
+  assert.equal((await ingress(2,22,"second synthetic")).status,204);assert.equal(deliveries.length,3)
+  const [first,second]=await rows()
+  assert.equal(second.state,"awaiting_reply")
+  const reply=(token,id,text)=>call(token,"tools/call",{name:"epops_reply",arguments:{request_id:id,text}})
+  // Probe grant knows a real ID but still cannot claim it.
+  assert.equal((await reply(probe.access_token,second.request_id,"wrong scope")).body.result.isError,true)
+  assert.equal(telegram.length,0)
+  const replies=await Promise.all([reply(real.access_token,second.request_id,"second reply"),reply(real.access_token,second.request_id,"second reply")])
+  assert.deepEqual(replies.map(r=>r.body.result.isError).sort(),[false,true])
+  assert.equal(telegram.length,1);assert.equal(telegram[0].reply_parameters.message_id,22)
+  telegramMode="unknown"
+  assert.equal((await reply(real.access_token,first.request_id,"first reply")).body.result.isError,true)
+  assert.equal(telegram.length,2);assert.equal(telegram[1].reply_parameters.message_id,11)
+  assert.equal((await reply(real.access_token,first.request_id,"do not resend")).body.result.isError,true);assert.equal(telegram.length,2)
+  const done=await rows();assert.deepEqual(done.map(r=>r.state),["unknown","replied"])
+  for(const r of done){assert.equal(r.sealed_text,null);assert.equal(r.sealed_route,null);assert.equal(r.dispatch_grant_id,null)}
+  assert.equal((await ingress(3,33,"third synthetic")).status,204)
+  telegramMode="failed";const third=(await rows())[2]
+  assert.equal((await reply(real.access_token,third.request_id,"third reply")).body.result.isError,true)
+  assert.equal((await rows())[2].state,"failed");assert.equal(telegram.length,3)
+  callbackStatus=503
+  assert.equal((await ingress(4,44,"fourth synthetic")).status,204)
+  const delivered=deliveries.length
+  const meta=await (await send("/.well-known/oauth-authorization-server")).json()
+  const revoked=await send(new URL(meta.revocation_endpoint).pathname,{method:"POST",
+    body:new URLSearchParams({client_id,token:real.refresh_token,token_type_hint:"refresh_token"})});assert.equal(revoked.status,200)
+  await advance(60000);await tick();assert.equal(deliveries.length,delivered)
+  assert.equal((await rows())[3].state,"queued")
+  await advance(24*60*60*1000);await tick()
+  const expired=(await rows())[3];assert.equal(expired.state,"expired");assert.equal(expired.sealed_text,null);assert.equal(expired.sealed_route,null)
+  assert.equal(await db.prepare("SELECT * FROM real_subscription").first(),null)
+  await advance(7*24*60*60*1000);await tick();assert.equal((await rows()).length,0)
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM probes").first()).n,0)
+})

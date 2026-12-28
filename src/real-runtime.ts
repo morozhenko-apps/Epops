@@ -1,0 +1,112 @@
+import {inspectTelegram} from "./ingress.ts"
+import {activeRealClaim,claimRealEvent,claimRealReply,enqueueRealMessage,finishRealEvent,finishRealReply,sweepRealMessages} from "./real-message-store.ts"
+import {readAuthorizedRealSubscription,realStorageKey,stillAuthorizedRealSubscription,sweepRealSubscription,type RealSubscriptionSettings,type AuthorizedRealSubscription} from "./real-subscription.ts"
+import {telegramConfig,sendTelegramReply,validReplyText,type TelegramConfig} from "./real-telegram.ts"
+import {eventName,replyName,signingKey,signedDelivery} from "./events.ts"
+import {assertPublicCallbackDns} from "./public-callback-dns.ts"
+import type {MessageGrant} from "./message-scope.ts"
+import {providerOrigin} from "./callback-origin.ts"
+
+export type RealRuntimeSettings=RealSubscriptionSettings&{REAL_TRANSPORT_ENABLED?:string,TELEGRAM_BOT_TOKEN?:string,TELEGRAM_OWNER_ID?:string,TELEGRAM_WEBHOOK_SECRET?:string}
+const fail=(status:number)=>new Response(null,{status,headers:{"Cache-Control":"no-store"}})
+const sameGrant=(a:MessageGrant,b:MessageGrant)=>a.grantId===b.grantId&&a.clientId===b.clientId
+function configured(env:RealRuntimeSettings):TelegramConfig|null{
+  if(env.REAL_MESSAGE_ENABLED!=="true"||env.REAL_TRANSPORT_ENABLED!=="true"||
+    !env.CALLBACK_ORIGIN||providerOrigin(env.CALLBACK_ORIGIN)!==env.CALLBACK_ORIGIN||
+    (env.CALLBACK_CAPTURE_ENABLED!==undefined&&env.CALLBACK_CAPTURE_ENABLED!=="false"))return null
+  return telegramConfig(env)
+}
+export async function telegramIngress(req:Request,env:RealRuntimeSettings,ctx:ExecutionContext,now=Date.now):Promise<Response>{
+  const config=configured(env)
+  if(!config)return fail(503)
+  const result=await inspectTelegram(req,config.ownerId,config.webhookSecret)
+  if("status" in result)return fail(result.status)
+  if(!validReplyText(result.message.text))return fail(400)
+  try{
+    const key=await realStorageKey(env)
+    const accepted=await enqueueRealMessage({db:env.DB,key},{botId:config.botId,ownerId:config.ownerId,message:result.message},now())
+    if(accepted.status==="unconfirmed")return fail(503)
+    if(accepted.status==="accepted")ctx.waitUntil(dispatchRealEvents(env,1,now))
+    return fail(204)
+  }catch{return fail(503)}
+}
+
+async function eventPacket(sub:AuthorizedRealSubscription,claim:{requestId:string,eventId:string,acceptedAt:number,text:string},at:number){
+  const event={eventId:claim.eventId,name:eventName,timestamp:new Date(claim.acceptedAt).toISOString(),
+    data:{request_id:claim.requestId,text:claim.text},cursor:null}
+  const packet=await signedDelivery(await signingKey(sub.target.secret),sub.id,claim.eventId,event,at)
+  if(sub.target.previous&&at<(sub.target.rotateUntil??0)){
+    const old=await signedDelivery(await signingKey(sub.target.previous),sub.id,claim.eventId,event,at)
+    packet.headers["webhook-signature"]+=" "+old.headers["webhook-signature"]
+  }
+  return packet
+}
+
+/** One bounded dispatch tick. No grant/subscription means no attempt is consumed.
+ * The same stable event ID is used for every retry. A reply may win the lease
+ * while callback delivery is in flight; its state is never overwritten. */
+export async function dispatchRealEvents(env:RealRuntimeSettings,limit=5,now=Date.now):Promise<void>{
+  try{
+    const config=configured(env)
+    if(!config||!Number.isSafeInteger(limit)||limit<1||limit>5)return
+    const key=await realStorageKey(env)
+    for(let i=0;i<limit;i++){
+      const sub=await readAuthorizedRealSubscription(env,now())
+      if(!sub)return
+      const claim=await claimRealEvent({db:env.DB,key},sub.grant,now())
+      if(!claim)return
+      let outcome:"success"|"retryable"|"failed"="retryable"
+      try{
+        if(claim.botId!==config.botId||claim.ownerId!==config.ownerId)outcome="failed"
+        else{
+          const packet=await eventPacket(sub,claim,now())
+          if(await stillAuthorizedRealSubscription(env,sub,now())&&
+            await activeRealClaim(env.DB,claim.requestId,claim.token,sub.grant,"event_sending",now())){
+            await assertPublicCallbackDns(env.CALLBACK_ORIGIN!)
+            // Recheck local deadline and durable claim after asynchronous DNS.
+            if(now()<claim.expiresAt&&await stillAuthorizedRealSubscription(env,sub,now())&&
+              await activeRealClaim(env.DB,claim.requestId,claim.token,sub.grant,"event_sending",now())){
+              const response=await fetch(sub.target.url,{method:"POST",...packet,redirect:"manual",signal:AbortSignal.timeout(8000)})
+              await response.body?.cancel()
+              outcome=response.ok?"success":response.status===429||response.status>=500?"retryable":"failed"
+              if(response.status===410)await env.DB.prepare("DELETE FROM real_subscription WHERE slot=1 AND id=? AND grant_id=? AND client_id=? AND sealed=?")
+                .bind(sub.id,sub.grant.grantId,sub.grant.clientId,sub.sealed).run()
+            }
+          }
+        }
+      }catch{/* No raw provider error or payload; same-ID retry is bounded. */}
+      await finishRealEvent(env.DB,claim.requestId,claim.token,outcome,now())
+    }
+  }catch{console.warn("epops.real_dispatch_unconfirmed")}
+}
+const toolResult=(accepted:boolean,text:string)=>({isError:!accepted,content:[{type:"text",text}]})
+
+/** The trusted caller already verified the real OAuth grant. The exact active
+ * subscription and bound request must still match before one Telegram call. */
+export async function replyRealMessage(env:RealRuntimeSettings,grant:MessageGrant,p:any,now=Date.now){
+  const config=configured(env),args=p?.arguments
+  if(!config)return toolResult(false,"Real message reply transport is not enabled.")
+  if(p.name!==replyName||!args||Object.keys(args).length!==2||typeof args.request_id!=="string"||!validReplyText(args.text))return toolResult(false,"Request rejected")
+  try{
+    const sub=await readAuthorizedRealSubscription(env,now())
+    if(!sub||!sameGrant(grant,sub.grant))return toolResult(false,"Request rejected")
+    const key=await realStorageKey(env)
+    const claim=await claimRealReply({db:env.DB,key},args.request_id,grant,now())
+    if(!claim)return toolResult(false,"Unknown, already claimed or expired request")
+    let outcome:"replied"|"failed"|"unknown"="failed"
+    try{
+      if(await stillAuthorizedRealSubscription(env,sub,now())&&
+        await activeRealClaim(env.DB,claim.requestId,claim.token,grant,"telegram_sending",now())&&now()<claim.expiresAt)
+        outcome=await sendTelegramReply(config,claim,args.text)
+    }catch{outcome="unknown"}
+    const saved=await finishRealReply(env.DB,claim.requestId,claim.token,outcome)
+    if(!saved||outcome==="unknown")return toolResult(false,"Delivery outcome unknown; not retried")
+    return outcome==="replied"?toolResult(true,"accepted"):toolResult(false,"Reply not sent")
+  }catch{return toolResult(false,"Delivery not confirmed; not retried")}
+}
+
+/** Even when transport is disabled, an invoked maintenance trigger may wipe
+ * expired payloads. Missing migration fails closed; no production Cron here. */
+export async function maintainRealMessages(env:RealRuntimeSettings,now=Date.now):Promise<void>{
+  try{await sweepRealMessages(env.DB,now());await sweepRealSubscription(env,now());await dispatchRealEvents(env,5,now)}catch{console.warn("epops.real_maintenance_unconfirmed")}
+}
