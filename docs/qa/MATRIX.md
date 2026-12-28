@@ -9,6 +9,7 @@
 | OAuth | Wrong resource, exact redirect, issuer, missing owner configuration or limiter, oversized bodies | No grant or invalid redirect; discovery remains available; limits enforced before parsing |
 | OAuth | RFC 9207 approval, denial and validated protocol error | Matching issuer in resource/AS metadata and both response kinds; exact stable callback, preserved state, no code on error |
 | OAuth-only | Callback origin absent | OAuth and discovery work; event subscription and delivery remain closed |
+| OAuth browser consent | Same-origin HTML form, null or foreign Origin | Strict-origin policy retains exact Origin without full Referer; null and foreign origins rejected before consent consumption |
 | MCP | Oversized verification response | No subscription activated |
 | MCP | Wrong principal, expired subscription, invalid challenge or redirect | No application data sent |
 | MCP | Renew, unsubscribe, replay same ID | One active subscription, no post-revocation dispatch |

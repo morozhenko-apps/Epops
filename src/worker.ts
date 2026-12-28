@@ -46,7 +46,7 @@ async function authorize(req:Request,env:Env) {
     const escape = (s:string)=>s.replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";")
     consent.headers.set("Content-Type","text/html; charset=utf-8")
     consent.headers.set("Cache-Control","no-store")
-    consent.headers.set("Referrer-Policy","no-referrer")
+    consent.headers.set("Referrer-Policy","strict-origin")
     return new Response(`<!doctype html><title>Epops access</title>
       <h1>Connect Epops to chatgpt.com?</h1>
       <p>Unverified client name: ${escape(details.clientName)}. Requested scopes: ${escape(details.scope.join(", "))}.</p>
