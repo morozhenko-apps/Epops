@@ -36,14 +36,14 @@ an automatic retry. A late receipt after claim or payload expiry cannot report
 a confirmed reply even if maintenance has not yet run. Explicit terminal failures also erase the payload. Compact
 terminal status and deduplication IDs remain only until their seven-day deadline.
 
-The real ingress and delivery runtime are separately gated; neither extends
+Real ingress and delivery each require their own authorization checks; neither extends
 the existing synthetic OAuth grant. Authorization and live activation require
 an explicit real-message grant. Offline tests use synthetic local D1 and a
 temporary encryption key.
 
 Authenticate the Telegram secret header before reading. Configure a random 32–256
 character secret. Enforce an inclusive 1 MiB streamed limit. Accept only private owner
-text and separately enabled single-photo input. Acknowledge ignored updates without side effects. An accepted candidate still
+text, supported photo/album input and verified owner reaction updates. Acknowledge ignored updates without side effects. An accepted candidate still
 requires atomic durable enqueue before HTTP success. Uniquely index bot and update ID.
 Persist routing separately from short-lived encrypted payloads. Retain deduplication
 keys across retries. Expire sensitive payloads after completion or a bounded timeout.
@@ -122,7 +122,7 @@ bounded contract below; voice, documents, video and other attachments
 remain separate future work.
 
 The exact HTTPS `/telegram` webhook authenticates its dedicated secret before
-reading the body. Ordinary private text and optional single-photo capability; topic/ephemeral
+reading the body. Ordinary private text and bounded media/reaction capabilities; topic/ephemeral
 routing is not part of this MVP. With the real capability enabled, a caption is preserved and the largest
 Telegram rendition with a known size at most 1 MiB and dimensions at most
 2048×2048 is selected. Albums use the bounded collector below. In legacy configuration with
@@ -188,7 +188,8 @@ only to the configured private owner, with no caller-supplied recipient or
 incoming request. It requires the existing message-only OAuth authorization,
 an exact active subscription and a recheck immediately before the native send.
 Probe grants cannot discover or call it. The owner must explicitly enable
-this capability and refresh the host tool catalog before live acceptance.
+the real suite and refresh the host tool catalog if its shape changes
+before live acceptance.
 
 Each intended notification uses a random UUID, reused for that intent only.
 A durable one-shot claim admits at most six newly claimed notifications per
