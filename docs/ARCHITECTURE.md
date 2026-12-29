@@ -75,8 +75,13 @@ client existence, expiry, exact scope and resource before verification and befor
 activating its receipt. Background sending requires the same check. Provider
 KV is eventually consistent: this does not prove instantaneous revocation across
 regions or treat revocation of a single access token as revocation of its whole
-grant. The runtime is separately default OFF (`REAL_TRANSPORT_ENABLED`), even when
-the message OAuth scope is enabled. No real grant or provider credential is
+grant. The explicit `REAL_ENABLED: "true"` enables the real scope and the
+private transport capabilities together, subject to all separate owner,
+credential, grant, subscription, webhook and runtime requirements below.
+Absent configuration defaults OFF. `REAL_ENABLED: "false"` immediately
+closes real scope and transport admission without revoking existing grants
+or disabling retention maintenance. The separately configured synthetic
+probe remains independent. No real grant or provider credential is
 provisioned by source changes. The first event claim durably binds its request
 to the exact active verified grant/client; retries and replies require that
 same binding. A new grant cannot silently adopt a previously dispatched request.
@@ -112,16 +117,17 @@ image bytes. Verification in isolated Workerd covers the wire format, not a
 claim that the target Dot host displays or reasons over the image. A separate
 approved live synthetic-photo acceptance must prove that for each deployment;
 one personal deployment has passed. Preserve text
-fallback and clearly disclose unavailable media. Albums, voice, documents,
-video and arbitrary attachments remain separate future work.
+fallback and clearly disclose unavailable media. Photo albums use the
+bounded contract below; voice, documents, video and other attachments
+remain separate future work.
 
 The exact HTTPS `/telegram` webhook authenticates its dedicated secret before
 reading the body. Ordinary private text and optional single-photo capability; topic/ephemeral
-routing is not part of this MVP. The separate `REAL_PHOTO_ENABLED` flag defaults
-OFF. With photo support enabled, a caption is preserved and the largest
+routing is not part of this MVP. With the real capability enabled, a caption is preserved and the largest
 Telegram rendition with a known size at most 1 MiB and dimensions at most
-2048×2048 is selected. An album is not assembled in this slice; a nonempty
-caption may still be delivered as labeled text without claiming an image.
+2048×2048 is selected. Albums use the bounded collector below. In legacy configuration with
+photo but not album capability, a nonempty album caption may still be
+delivered as labeled text without claiming an image.
 Unsupported single-photo renditions likewise produce an honest labeled
 caption fallback. Ordinary text messages and the existing event schema are
 unchanged. An accepted durable row triggers one immediate bounded
@@ -177,7 +183,7 @@ completion from a successful HTTP response.
 
 ### Private outbound notifications
 
-The independently enabled `REAL_NOTIFY_ENABLED` capability sends plain text
+The real notification capability sends plain text
 only to the configured private owner, with no caller-supplied recipient or
 incoming request. It requires the existing message-only OAuth authorization,
 an exact active subscription and a recheck immediately before the native send.
@@ -200,7 +206,7 @@ can route a message to another recipient. No new storage or service is required.
 
 ### Private reaction information
 
-The separately enabled `REAL_REACTION_ENABLED` capability records a positive
+The real reaction capability records a positive
 outbound private-chat reply or notification receipt atomically with the
 one-shot terminal outcome. Only an opaque intent UUID, exact grant/client,
 domain-separated HKDF/HMAC correlation of bot, owner and Telegram message,
@@ -221,8 +227,8 @@ raw target ID or outgoing content accompanies it. The event schema remains
 exactly `{request_id,text}`. Photo/reply claims exclude the reaction kind;
 callback success or exhaustion clears its encrypted payload. Revocation,
 expiry, retry limits and cleanup remain enforced. The additive migration
-must precede activation; retain disabled flags or revert the Worker to roll
-back without deleting data. Telegram private reaction support must be
+must precede activation; disable real transport or revert to a compatible
+Worker without deleting data. Telegram private reaction support must be
 verified in the actual deployment before advertising it.
 
 The reaction kind reuses the queue's terminal-consumed state `replied` only
@@ -234,7 +240,7 @@ capability; source acceptance does not prove private-chat update delivery.
 
 ### Private photo albums
 
-The separately enabled album capability also requires private photos. Telegram
+The real album capability also requires private photos. Telegram
 provides a media-group identity, not a final member count. Collect only
 authenticated private owner photo updates of the same bot and group. A
 domain-separated HMAC binds the group and another binds each member; no raw
@@ -262,8 +268,8 @@ remain valid. It reads one image per call under the same exact dispatched
 grant, immutable sealed metadata and payload deadline before and after each
 provider operation. Unavailable slots are not renumbered. A catalog Refresh
 is sufficient; no new OAuth scope or pairing. The additive migration precedes
-deployment; disabled flags leave normal messages and legacy photos unchanged,
-with a bounded sweep of abandoned album state. Live acceptance must verify
+deployment; the legacy per-capability behavior remains unchanged until
+configuration migration, with a bounded sweep of abandoned album state. Live acceptance must verify
 real Telegram album delivery, late members and tool metadata before advertising
 this capability.
 
@@ -272,3 +278,21 @@ and its serialized text to 240 KiB (within the existing signed-event limit).
 A deterministically unreadable or wrong-owner part is retired and erased
 without a callback, retaining only bounded deduplication metadata. A
 transient storage failure is not treated as a successful close.
+
+
+### Configuration compatibility
+
+New deployments use only `REAL_ENABLED` with exact string `"true"` or
+`"false"`. True enables all existing real capabilities only when none of
+the six retired real feature settings are explicitly present. True mixed
+with a retired setting, or any other explicit value, fails closed. False
+always disables the real scope and transport, even with old settings.
+When the new setting is absent, preserve the original exact-true semantics
+of `REAL_MESSAGE_ENABLED`, `REAL_TRANSPORT_ENABLED`, `REAL_PHOTO_ENABLED`,
+`REAL_NOTIFY_ENABLED`, `REAL_REACTION_ENABLED` and `REAL_ALBUM_ENABLED`;
+the album still requires photos. This is compatibility, not a second
+recommended configuration. Existing deployments do not gain any capability
+from a source update alone. Migrate settings only after checking the exact
+serving version and current verified capability configuration, atomically
+set the new switch and remove the six retired settings. No migration of
+data, grants, secrets or Telegram update subscriptions is implied.

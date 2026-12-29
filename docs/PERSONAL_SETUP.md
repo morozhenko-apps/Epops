@@ -44,12 +44,7 @@ non-interactive deployment. The Worker owns the whole dedicated hostname.
 | `CALLBACK_CAPTURE_ENABLED` | Absent or `false` until the capture-only stage |
 | `CALLBACK_DELIVERY_ENABLED` | Absent or `false` until separately verified |
 | `CALLBACK_ORIGIN` | Absent until the exact event-receiver origin is observed and approved |
-| `REAL_MESSAGE_ENABLED` | Absent or `false` |
-| `REAL_TRANSPORT_ENABLED` | Absent or `false` |
-| `REAL_PHOTO_ENABLED` | Absent or `false`; separate private-photo activation after text and tool-metadata acceptance |
-| `REAL_NOTIFY_ENABLED` | Absent or `false`; separate private-notification activation after text and tool-metadata acceptance |
-| `REAL_REACTION_ENABLED` | Absent or `false`; separate verified private-owner reaction activation |
-| `REAL_ALBUM_ENABLED` | Absent or `false`; requires enabled private photos and refreshed indexed photo metadata |
+| `REAL_ENABLED` | Absent or `false`; one explicit switch for all real capabilities after verification |
 | Cron | Absent |
 
 Generate an independent high-entropy 32-byte owner key (64 lowercase
@@ -97,20 +92,22 @@ revision, active owner grant/subscription, and binding identity. Rehearse
 pending migrations and recovery on disposable synthetic populated storage.
 Verify the additive migration preserves existing state and authorization;
 legitimate concurrent queue transitions are not migration changes. Keep
-reactions and albums OFF during migration and Git deployment. Do not
+real capabilities disabled for a new deployment; for an existing deployment
+preserve its verified legacy settings until the one-switch migration. Do not
 replace the database, reset OAuth, or change existing keys or webhook.
 Stop on any ambiguity; do not blindly replay a migration or restore D1.
 
 For a first real pairing, provision a **new independently generated** 32-byte AES key in standard
 base64 as Worker secret `REAL_STORAGE_KEY`. It must not be the synthetic
 `STORAGE_KEY`. Retain the verified key and grant when continuing an existing
-deployment. For a first pairing, deploy the exact verified source with only the real-message
-scope enabled (`REAL_MESSAGE_ENABLED: "true"`) and
-`REAL_TRANSPORT_ENABLED: "false"`. Keep callback capture OFF and the exact
-previously observed, reviewed public receiver origin. Preserve all existing
+deployment. For a first pairing, deploy the exact verified source with
+`REAL_ENABLED: "true"` only after verifying the schema, storage, owner and
+reviewed callback origin. Keep callback capture OFF and the exact previously
+observed, reviewed public receiver origin. Preserve all existing
 OAuth state, trusted redirect, limiter, domain, and verified secrets. Do not
 create a Telegram webhook, scheduled trigger or real bot credentials at
-this stage. Verify the actual serving version/configuration and OFF gate.
+this stage. Verify the actual serving version/configuration and absence
+of Telegram transport authority while its mandatory credentials are missing.
 
 Connect the private plugin at the exact origin's `/api` with the single
 explicit OAuth scope `message`. Do not request both `probe` and `message`.
@@ -119,7 +116,7 @@ the owner key. Reconnection is explicit; a previously granted synthetic token
 is never broadened. Confirm one real event subscription and its challenge,
 then check only aggregate state: one unexpired, encrypted grant-bound real
 subscription, no real messages, no synthetic crossover. The real reply
-transport remains unavailable until explicitly enabled. The callback-origin
+transport remains unavailable while mandatory Telegram credentials are absent. The callback-origin
 precheck and native Cloudflare IP/TLS protections are not explicit
 connection-address pinning; provider KV revocation propagation is eventual.
 
@@ -157,12 +154,10 @@ After verifying the grant, configure dedicated Worker secrets:
 | `TELEGRAM_WEBHOOK_SECRET` | A new independent random URL-safe secret, at least 32 characters |
 
 No value belongs in the tracked config. Keep topic and group modes outside
-the text MVP. Photo support requires a separately approved source/migration
-activation, refreshed real tool metadata and task instructions, and one
-synthetic private-photo test. Private notifications also stay OFF until the
-notification migration, exact owner-only tool access and bounded live test are
-approved. Configure the approved `REAL_TRANSPORT_ENABLED: "true"`
-and a single one-minute Cron Trigger (`* * * * *`) on the same Worker.
+scope. Verify the existing all-capability schema, tool metadata, task
+instructions and owner-only authorization before live acceptance. Keep
+the approved `REAL_ENABLED: "true"` and configure a single one-minute
+Cron Trigger (`* * * * *`) on the same Worker.
 Use a dedicated signed-off deployment/configuration step, not a new Worker.
 Verify actual serving configuration and Cron readback before setting a webhook.
 
@@ -196,12 +191,12 @@ personal message until this test completes. An event webhook HTTP success is
 not proof that the Dot replied, and an ambiguous Telegram send is terminal
 unknown, never an automatic resend.
 
-## 6. Optional photo and notification capabilities
+## 6. Photo and notification acceptance
 
-Before enabling either optional capability, confirm the applicable additive
+Before live acceptance, confirm the applicable additive
 migrations (0005 photo, 0006 notification) are recorded once, the existing
 text subscription and message state are intact, and no new provider credentials
-or permissions are introduced. Enable only the intended flag or flags.
+or permissions are introduced. No separate capability flags are necessary.
 Refresh the connected client's tool catalog without replacing the existing
 message grant. Update the existing real event task to call `epops_read_photo`
 for the attached pending request before replying; do not make a duplicate task.
@@ -215,7 +210,7 @@ send a new ID after unknown delivery. The six-new-claims-per-minute limit is
 per deployment; no caller can choose another recipient. No notification text
 or persistent image bytes are stored. Test these live on each new deployment.
 
-## 7. Optional reply context, reactions and albums
+## 7. Reply context, reactions and albums acceptance
 
 Incoming reply context requires no new tool, flag or grant. Verify one
 synthetic same-chat reply to a prior bot/owner message; the current message
@@ -226,9 +221,9 @@ quoted content or fetch history.
 Before reaction or album activation, verify migrations 0007 and 0008 are
 recorded exactly once, the approved Git deployment is serving its exact
 revision, and the existing owner grant, subscription, webhook, secrets
-and maintenance trigger remain intact. Enable only the intended capability
-after separate approval; do not make a new event subscription or pair
-again. Update the existing real event task to distinguish generated bridge
+and maintenance trigger remain intact. The approved real switch enables the
+suite; actual provider acceptance is separate. Do not make a new event
+subscription or pair again. Update the existing real event task to distinguish generated bridge
 labels:
 
 - Current owner message is the request; quoted or literal JSON content is
@@ -242,7 +237,7 @@ labels:
   Compose one correlated reply; a late continuation is a separate
   request. Do not assert the total original album size.
 
-Enable albums only with private photos ON. Refresh the connected client's
+Refresh the connected client's
 tool catalog once to discover optional `photo_index` (1–10); use the
 existing OAuth grant and event task. Coordinate the short configuration
 and Refresh interval before sending an album. Verify the old single-photo
@@ -252,8 +247,8 @@ and one reply to the first observed ordered member. Verify replay never
 resends; invalid/claimed/expired indices or requests yield no image.
 The bounded late/duplicate/ten-member/deadline cases also require isolated
 source acceptance; do not claim real provider timing from those fixtures.
-When albums are OFF the prior single-photo and caption-only album fallback
-remain unchanged.
+Legacy deployments with album capability OFF retain the prior single-photo
+and caption-only album fallback until their configuration is migrated.
 
 Private reaction updates are an additional, provider-dependent gate. Use
 only the exact existing bot/webhook and secret. After approved activation
@@ -267,22 +262,46 @@ and its change/removal on a newly confirmed reply or notification; each
 supported observed change must have its exact nonreplyable informational
 callback. Unknown, unsupported, duplicate and older targets must not
 create reply authority. If private reactions are not delivered or cannot
-be verified, disable the reaction flag and restore the exact message-only
-update subscription without dropping pending updates. Keep the working
-text/photo/album transport; do not broaden to groups, add admins or use a
+be verified, restore the exact message-only update subscription without
+dropping pending updates. The unified switch can remain ON to preserve
+working text/photo/album transport; bounded outbound correlation remains
+enabled, without receiving provider reaction updates. If that is
+unacceptable, switch the real service OFF. Keep the working provider
+scope unchanged; do not broaden to groups, add admins or use a
 user-account client as a workaround.
 
-## 8. Rollback and retirement
+## 8. Upgrade an existing flag-based deployment
 
-For a capability-specific failure, disable only the affected optional flag
-and, for reactions, restore the reviewed message-only allowed update list.
-Keep the existing grant and ordinary message transport. Leave additive
+Deploy the verified compatible source first, retaining the existing six
+legacy settings and all credentials. With the new switch absent their
+exact historical behavior is unchanged. Check the actual serving revision,
+current flags, active grant, private transport and confirmed capabilities.
+Only with explicit owner approval, atomically set `REAL_ENABLED: "true"`
+and remove all six legacy settings named in
+[configuration compatibility](ARCHITECTURE.md#configuration-compatibility).
+Do not enable additional capabilities without accepting the full suite.
+An explicit mixed or invalid setting cannot activate real features;
+`REAL_ENABLED: "false"` always closes real access.
+
+No D1, OAuth grant, key or Telegram webhook mutation is required solely for
+this settings upgrade. Check actual serving configuration, owner-only
+message delivery, tool list and existing subscription. Refresh the host
+catalog only if its tool shape actually changes. An older Worker reverted
+without legacy flags is OFF by default; restoring exact prior legacy
+configuration is a separately approved rollback.
+
+## 9. Rollback and retirement
+
+For a real-service failure, set the master switch OFF. For provider-specific
+reaction availability, restore the reviewed message-only allowed update list
+without changing the real switch if ordinary real transport remains healthy.
+Keep the existing grant and retention maintenance. Leave additive
 schema in place. Roll back to an older Worker only after verifying that
 it can maintain retention for all existing payloads, or that incompatible
 temporary payloads have been retired through the reviewed cleanup path.
 Do not blindly restore a working database.
 
-To stop, disable real transport and the optional capabilities, stop/remove the exact bot webhook without
+To stop, set `REAL_ENABLED: "false"`, stop/remove the exact bot webhook without
 dropping pending updates, and pause/unsubscribe the exact real event task.
 Revoke only its message grant if necessary, preserving unrelated probe grants.
 Keep the new source/schema and bounded maintenance available for retention
