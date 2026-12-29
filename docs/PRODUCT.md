@@ -6,9 +6,12 @@ Keep the service usable while the owner's computer is off.
 
 ## Current scope
 
-The self-hosted pre-alpha supports private text and replies, optional single
-photos with captions, and personal outbound notifications. These initial
-round trips are verified on one deployment. There is no central hosted
+The 0.2.0 self-hosted pre-alpha supports private text and replies with
+bounded same-chat context, single photos, bounded multi-photo albums,
+informational owner reactions and personal outbound notifications. The
+private paths are verified on one personal deployment; real reaction
+receipt still depends on the provider and deployment. The real suite
+uses one explicit enable switch, with compatible legacy configuration. There is no central hosted
 instance or shared account. Each owner provides the required accounts and
 deployment; see [personal setup](PERSONAL_SETUP.md).
 
@@ -22,10 +25,8 @@ deployment; see [personal setup](PERSONAL_SETUP.md).
 
 Planned, not released or date commitments:
 
-- Recognize replies in the same private conversation, with bounded quoted
-  context. Recognize owner reactions and show truthful message-delivery status.
-- Read multi-photo albums as one request, with explicit handling of delayed
-  or unavailable media. Retain the single-photo and text experience.
+- Improve truthful, owner-visible message-delivery status, without
+  confusing transport receipts with completed tasks.
 - Improve readable responses, Markdown and copyable code where Telegram
   supports them safely.
 - Guided fresh-account setup, connection renewal, restart recovery,

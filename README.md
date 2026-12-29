@@ -6,7 +6,7 @@
 <p align="center"><strong>Your ChatGPT Dot, in your private Telegram chat.</strong></p>
 
 Epops is an open-source, self-hosted bridge for an existing ChatGPT Dot.
-It lets you send a message or a single photo from your own Telegram bot
+It lets you send messages, photos or photo albums to your own Telegram bot
 and receive a reply or a personal notification in the same private chat.
 Your computer does not need to be online.
 
@@ -16,18 +16,22 @@ a ChatGPT account, a model or access to anyone else's bot.
 
 ## What works
 
-- Private text messages and replies correlated to the original message.
-- Single photos with captions, read through an authenticated tool rather than
-  shared as public links.
+- Private text messages and replies correlated to the original message,
+  including bounded same-chat reply context.
+- Single photos and bounded multi-photo albums with captions, read through
+  an authenticated indexed tool rather than shared as public links.
+- Informational owner reactions to confirmed outbound messages, where
+  the Telegram private-chat update is supported.
 - Personal plain-text notifications from the connected Dot.
 - Separate owner authorization, encrypted temporary message data, bounded
   retries and duplicate protection.
 
-The initial live text, photo and notification round trips have been verified on
-one personal deployment. The project is still pre-alpha: installation on a
-fresh independent account and all recovery scenarios have not been verified
-live. Group chats, albums, voice, video and other attachments are not supported
-as full media flows. Account access, event-triggered tasks, tool approvals
+The 0.2.0 source includes these capabilities. Live text, reply context,
+photo, album, notification and private-owner reaction paths have been
+verified on one personal deployment. The project is still pre-alpha:
+installation on a fresh independent account and all recovery scenarios
+have not been verified live. Group chats, voice, video and other
+attachments are not supported as full media flows. Account access, event-triggered tasks, tool approvals
 and provider usage limits must be checked for your own deployment.
 
 ## Set up Epops
@@ -37,8 +41,8 @@ a dedicated HTTPS hostname, and a ChatGPT Dot account that supports the
 required MCP event and tool features.
 
 Follow the [personal deployment guide](docs/PERSONAL_SETUP.md), including
-the isolated synthetic test before enabling real message transport. Optional
-photo and notification capabilities are off by default. Keep all personal
+the isolated synthetic test before enabling real message transport. The
+real suite is off by default and uses one explicit enable switch. Keep all personal
 configuration and credentials outside the repository.
 
 ## Development
