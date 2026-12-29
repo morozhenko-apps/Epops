@@ -266,3 +266,9 @@ deployment; disabled flags leave normal messages and legacy photos unchanged,
 with a bounded sweep of abandoned album state. Live acceptance must verify
 real Telegram album delivery, late members and tool metadata before advertising
 this capability.
+
+Album member text is bounded to 16 KiB, the projected album text to 160 KiB
+and its serialized text to 240 KiB (within the existing signed-event limit).
+A deterministically unreadable or wrong-owner part is retired and erased
+without a callback, retaining only bounded deduplication metadata. A
+transient storage failure is not treated as a successful close.
