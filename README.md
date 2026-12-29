@@ -1,28 +1,69 @@
-# Epops
+<p align="center">
+  <img src="assets/epops-large.svg" alt="Epops logo" width="128">
+</p>
 
-<img src="assets/epops-large.svg" alt="Epops logo" width="112">
+<h1 align="center">Epops</h1>
+<p align="center"><strong>Your ChatGPT Dot, in your private Telegram chat.</strong></p>
 
-A self-hosted bridge between a private Telegram bot and an existing ChatGPT Dot.
-Each owner runs a separate Cloudflare Worker. The proposed design uses MCP Events
-for requests and an MCP tool for replies. No central Epops service is planned.
+Epops is an open-source, self-hosted bridge for an existing ChatGPT Dot.
+It lets you send a message or a single photo from your own Telegram bot
+and receive a reply or a personal notification in the same private chat.
+Your computer does not need to be online.
 
-**Pre-alpha.** Includes the Telegram ingress validator and an [offline signed MCP event probe](docs/PROBE.md).
-A [staging Worker](docs/WORKER.md) exercises OAuth and D1 with synthetic markers. Private text routing is implemented behind explicit default-OFF gates; live Telegram acceptance remains separate. See the [personal deployment guide](docs/PERSONAL_SETUP.md). Availability of event-triggered tasks and tool
-approvals on the target account must be tested. Provider usage limits apply.
+Each owner deploys their own Cloudflare Worker and connects their own bot
+and ChatGPT account. Epops is not a hosted service, and it does not provide
+a ChatGPT account, a model or access to anyone else's bot.
 
-## Run locally
+## What works
 
-Use Node.js matching [.node-version](.node-version). Run `npm ci --ignore-scripts`, `npm run check`, `npm test` and `npm run bundle` from the
-repository root. The current suite needs no cloud accounts or credentials.
-It executes TypeScript via Node's type stripping with a separate strict type check.
+- Private text messages and replies correlated to the original message.
+- Single photos with captions, read through an authenticated tool rather than
+  shared as public links.
+- Personal plain-text notifications from the connected Dot.
+- Separate owner authorization, encrypted temporary message data, bounded
+  retries and duplicate protection.
 
-The project icon is available as [SVG](assets/epops-large.svg),
-[1024px PNG](assets/epops-large.png), and [compact 512px PNG](assets/epops-compact.png).
+The initial live text, photo and notification round trips have been verified on
+one personal deployment. The project is still pre-alpha: installation on a
+fresh independent account and all recovery scenarios have not been verified
+live. Group chats, albums, voice, video and other attachments are not supported
+as full media flows. Account access, event-triggered tasks, tool approvals
+and provider usage limits must be checked for your own deployment.
 
-## Contribute
+## Set up Epops
 
-Read [AGENTS.md](AGENTS.md) and the [engineering guide](docs/README.md).
-Target pull requests at dev. Follow the [security policy](SECURITY.md) for private reports.
+You need your own Telegram bot, a Cloudflare account with Workers, D1 and KV,
+a dedicated HTTPS hostname, and a ChatGPT Dot account that supports the
+required MCP event and tool features.
+
+Follow the [personal deployment guide](docs/PERSONAL_SETUP.md), including
+the isolated synthetic test before enabling real message transport. Optional
+photo and notification capabilities are off by default. Keep all personal
+configuration and credentials outside the repository.
+
+## Development
+
+Use Node.js matching [.node-version](.node-version). From the repository root:
+
+```sh
+npm ci --ignore-scripts
+npm run check
+npm test
+npm run bundle
+```
+
+These checks use synthetic local fixtures and require no cloud credentials.
+The [engineering guide](docs/README.md) describes the architecture,
+acceptance gates and release contract.
+
+## Feedback
+
+[Issues](https://github.com/morozhenko-apps/Epops/issues) are welcome for bug
+reports and feature requests. Please use synthetic examples and do not post
+credentials, personal messages, chat IDs or private deployment information.
+
+External pull requests are not accepted. Report security issues privately
+following the [security policy](SECURITY.md).
 
 Independent project. No affiliation with OpenAI, Telegram or Cloudflare.
 Licensed under [Apache-2.0](LICENSE).
