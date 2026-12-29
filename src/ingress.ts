@@ -1,12 +1,13 @@
+import {ownerReaction,type OwnerReaction} from "./reaction-contract.ts"
 import {renderIncomingText} from "./reply-context.ts"
 import {photoText,selectPhoto,type OwnerPhoto} from "./photo-contract.ts"
 export type OwnerMessage = { updateId: number, messageId: number, text: string, photo?:OwnerPhoto }
-type Result = { status: 400 | 403 | 405 | 413 | 503 | 204 } | { message: OwnerMessage }
+type Result = { status: 400 | 403 | 405 | 413 | 503 | 204 } | { message: OwnerMessage } | { reaction: OwnerReaction }
 export const MAX_BYTES = 1024 * 1024
 
 // A message is a candidate for durable enqueue. Only the caller may acknowledge it.
 export async function inspectTelegram(
-  request: Request, owner: number, secret: string, photoEnabled=false, botId?:number
+  request: Request, owner: number, secret: string, photoEnabled=false, botId?:number,reactionEnabled=false
 ): Promise<Result> {
   if (request.method !== "POST") return { status: 405 }
   if (!Number.isSafeInteger(owner) || owner <= 0 ||
@@ -34,6 +35,10 @@ export async function inspectTelegram(
     const m = update?.message
     if (!Number.isSafeInteger(update?.update_id) || update.update_id < 0)
       return { status: 400 }
+    if(update?.message_reaction!==undefined){
+      const reaction=reactionEnabled?ownerReaction(update,owner):null
+      return reaction?{reaction}:{status:204}
+    }
     if (m?.chat?.type !== "private" || m.chat.id !== owner ||
         m.from?.id !== owner || m.from.is_bot !== false || m.sender_chat ||
         m.forward_origin || m.via_bot || m.business_connection_id || m.is_topic_message || m.message_thread_id!==undefined || m.ephemeral_message_id!==undefined || m.receiver_user!==undefined) return { status: 204 }
