@@ -34,4 +34,6 @@
 | Recovery | Timeout after Telegram accepts send | Unknown status, no automatic duplicate |
 | Privacy | Inspect synthetic failure logs and teardown | No message content or secrets, revoked access stays revoked |
 
-Ingress and selected MCP cases run offline with a simulated receiver. The initial text, photo and notification round trips were verified on one personal deployment of the reviewed source (text at `0ea7bf1`, photo and notification at `b671dee`). This does not establish fresh-account setup, every provider condition or all recovery behavior. Record further live evidence against a specific SHA.
+Offline cases use a simulated receiver. One personal deployment passed initial
+text, photo and notification round trips; fresh-account and failure-recovery
+acceptance remain separate. Keep deployment-specific evidence restricted.
