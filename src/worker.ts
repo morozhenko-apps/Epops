@@ -1,5 +1,6 @@
 import { AuthorizationError, OAuthProvider, getOAuthApi, type OAuthProviderOptions, type AuthRequest, type OAuthHelpers } from "@cloudflare/workers-oauth-provider"
 import { rpc, probe, type Settings } from "./transport.ts"
+import {realFeatureEnabled,type RealFeatureSettings} from "./real-features.ts"
 import { telegramIngress, maintainRealMessages, replyRealMessage, readPrivatePhoto, notifyRealOwner } from "./real-runtime.ts"
 import { NOTIFY_TOOL } from "./notification-contract.ts"
 import { PHOTO_TOOL } from "./photo-contract.ts"
@@ -8,19 +9,13 @@ import { exactOwnerScope, PROBE_SUBJECT, MESSAGE_SUBJECT, verifiedMessageGrant, 
 import { BodyLimitError, boundedRequest } from "./bounded-body.ts"
 import { CHATGPT_REDIRECT, exactAuthorization, exactAuthorizationLocation } from "./oauth-contract.ts"
 
-type Env = Settings & {
+type Env = Settings & RealFeatureSettings & {
   OAUTH_KV: KVNamespace
   OAUTH_PROVIDER: OAuthHelpers
   ORIGIN: string
   REDIRECT_URI: string
   OWNER_KEY: string
-  REAL_MESSAGE_ENABLED?: string
   REAL_STORAGE_KEY?: string
-  REAL_TRANSPORT_ENABLED?: string
-  REAL_PHOTO_ENABLED?: string
-  REAL_NOTIFY_ENABLED?: string
-  REAL_REACTION_ENABLED?: string
-  REAL_ALBUM_ENABLED?: string
   TELEGRAM_BOT_TOKEN?: string
   TELEGRAM_OWNER_ID?: string
   TELEGRAM_WEBHOOK_SECRET?: string
@@ -55,7 +50,7 @@ async function authorize(req:Request,env:Env) {
         return new Response(null,{status:302,headers:{Location:error.redirectTo!,"Cache-Control":"no-store"}})
       return fail(400)
     }
-    const scope=exactOwnerScope(auth.scope,env.REAL_MESSAGE_ENABLED==="true")
+    const scope=exactOwnerScope(auth.scope,realFeatureEnabled(env,"message"))
     if(!exactAuthorization(auth,env.ORIGIN)||!scope) return fail(403)
     const details = await oauth.describeConsent(auth)
     const consent = await oauth.beginConsent(auth)
@@ -82,7 +77,7 @@ async function authorize(req:Request,env:Env) {
   }
   if(!matches(env,form.get("key"))) return fail(403)
   const approved=await oauth.approveConsent(req,handle)
-  const scope=exactOwnerScope(approved.request.scope,env.REAL_MESSAGE_ENABLED==="true")
+  const scope=exactOwnerScope(approved.request.scope,realFeatureEnabled(env,"message"))
   if(!exactAuthorization(approved.request,env.ORIGIN)||!scope)return fail(403)
   const {redirectTo}=await oauth.completeAuthorization({request:approved.request,
     userId:scope==="message"?MESSAGE_SUBJECT:PROBE_SUBJECT,metadata:{},scope:[scope],
@@ -122,12 +117,12 @@ function providerOptions(env:Env,clock=Date.now):OAuthProviderOptions<Env>{
       if(!Array.isArray(redirects)||redirects.length!==1||redirects[0]!==env.REDIRECT_URI||
          clientMetadata.token_endpoint_auth_method!=="none") return {code:"invalid_client_metadata"}
     },
-    scopesSupported:env.REAL_MESSAGE_ENABLED==="true"?["probe","message"]:["probe"],
-    ...(env.REAL_MESSAGE_ENABLED==="true"?{}:{requiredScopes:["probe"]}),
+    scopesSupported:realFeatureEnabled(env,"message")?["probe","message"]:["probe"],
+    ...(realFeatureEnabled(env,"message")?{}:{requiredScopes:["probe"]}),
     resourceMetadata:{resource:env.ORIGIN+"/api",authorization_servers:[env.ORIGIN]},
     apiHandler:{async fetch(request,bindings,context){
       const verified = context as unknown as {props?:{role:string,scope?:string},auth?:{scope:string[],audience:string,userId?:string,token?:string,clientId?:string}}
-      const scope=exactOwnerScope(verified.auth?.scope,bindings.REAL_MESSAGE_ENABLED==="true")
+      const scope=exactOwnerScope(verified.auth?.scope,realFeatureEnabled(bindings,"message"))
       if(new URL(request.url).pathname!=="/api"||verified.props?.role!=="owner"||!scope||
         verified.auth?.audience!==bindings.ORIGIN+"/api"||
         verified.auth.userId!==(scope==="message"?MESSAGE_SUBJECT:PROBE_SUBJECT))return fail(403)

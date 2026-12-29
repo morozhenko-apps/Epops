@@ -1,3 +1,4 @@
+import {realFeatureEnabled,type RealFeatureSettings} from "./real-features.ts"
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider"
 import {activeMessageGrant,type MessageGrant} from "./message-scope.ts"
 import {providerOrigin} from "./callback-origin.ts"
@@ -7,8 +8,8 @@ import {NOTIFY_TOOL,notifyFields} from "./notification-contract.ts"
 import {PHOTO_TOOL} from "./photo-contract.ts"
 import {catalog,eventName,fields,replyName,signingKey,signedDelivery} from "./events.ts"
 
-export type RealSubscriptionSettings={DB:D1Database,ORIGIN:string,OAUTH_PROVIDER:OAuthHelpers,REAL_MESSAGE_ENABLED?:string,
-  REAL_STORAGE_KEY?:string,REAL_PHOTO_ENABLED?:string,REAL_ALBUM_ENABLED?:string,REAL_NOTIFY_ENABLED?:string,STORAGE_KEY?:string,CALLBACK_ORIGIN?:string,CALLBACK_CAPTURE_ENABLED?:string}
+export type RealSubscriptionSettings=RealFeatureSettings&{DB:D1Database,ORIGIN:string,OAUTH_PROVIDER:OAuthHelpers,
+  REAL_STORAGE_KEY?:string,STORAGE_KEY?:string,CALLBACK_ORIGIN?:string,CALLBACK_CAPTURE_ENABLED?:string}
 export type RealTarget={url:string,secret:string,previous?:string,rotateUntil?:number}
 type Lease={id:string,state:string,sealed:string|null,expires_at_ms:number,claim_token:string}
 const bytes=(s:string)=>new TextEncoder().encode(s)
@@ -17,7 +18,7 @@ const decode=(s:string)=>Uint8Array.from(atob(s),x=>x.charCodeAt(0))
 const aad=(id:string)=>bytes("epops:real-subscription:v1:"+id)
 const leaseMs=30000
 function check(env:RealSubscriptionSettings,dest:unknown){
-  if(env.REAL_MESSAGE_ENABLED!=="true"||(env.CALLBACK_CAPTURE_ENABLED!==undefined&&env.CALLBACK_CAPTURE_ENABLED!=="false")||
+  if(!realFeatureEnabled(env,"message")||(env.CALLBACK_CAPTURE_ENABLED!==undefined&&env.CALLBACK_CAPTURE_ENABLED!=="false")||
     !env.CALLBACK_ORIGIN||providerOrigin(dest)!==env.CALLBACK_ORIGIN)throw Error("invalid")
 }
 export async function realStorageKey(env:RealSubscriptionSettings){
@@ -52,16 +53,16 @@ async function releaseLease(env:RealSubscriptionSettings,id:string,token:string)
 
 /** Mounted only behind a separately verified message grant. */
 export async function realRpc(env:RealSubscriptionSettings,grant:MessageGrant,method:string,p:any){
-  if(env.REAL_MESSAGE_ENABLED!=="true")throw Error("invalid")
+  if(!realFeatureEnabled(env,"message"))throw Error("invalid")
   switch(method){
     case "initialize":return {protocolVersion:["2025-03-26","2025-06-18","2025-11-25"].includes(p.protocolVersion)?p.protocolVersion:"2025-11-25",
       capabilities:{events:{},tools:{}},serverInfo:{name:"epops",version:"0.1.0"}}
     case "ping":return {}
     case "events/list":return {events:[catalog]}
     case "tools/list":return {tools:[{name:replyName,description:"Reply to a pending private owner message.",inputSchema:fields},
-      ...(env.REAL_NOTIFY_ENABLED==="true"?[{name:NOTIFY_TOOL,description:"Send one private plain-text notification to the configured owner. Use one UUID per intent and never retry with a new UUID after an uncertain result.",inputSchema:notifyFields}]:[]),
-      ...(env.REAL_PHOTO_ENABLED==="true"?[{name:PHOTO_TOOL,description:env.REAL_ALBUM_ENABLED==="true"?"Read one attached photo for this exact pending private message. Use photo_index for albums (one-based; defaults to first).":"Read the single attached photo for this exact pending private message, before replying.",
-        inputSchema:{type:"object",properties:{request_id:{type:"string"},...(env.REAL_ALBUM_ENABLED==="true"?{photo_index:{type:"integer",minimum:1,maximum:10}}:{})},required:["request_id"],additionalProperties:false}}]:[])]}
+      ...(realFeatureEnabled(env,"notification")?[{name:NOTIFY_TOOL,description:"Send one private plain-text notification to the configured owner. Use one UUID per intent and never retry with a new UUID after an uncertain result.",inputSchema:notifyFields}]:[]),
+      ...(realFeatureEnabled(env,"photo")?[{name:PHOTO_TOOL,description:realFeatureEnabled(env,"album")?"Read one attached photo for this exact pending private message. Use photo_index for albums (one-based; defaults to first).":"Read the single attached photo for this exact pending private message, before replying.",
+        inputSchema:{type:"object",properties:{request_id:{type:"string"},...(realFeatureEnabled(env,"album")?{photo_index:{type:"integer",minimum:1,maximum:10}}:{})},required:["request_id"],additionalProperties:false}}]:[])]}
     case "tools/call":return {isError:true,content:[{type:"text",text:"Real message reply transport is not enabled."}]}
     case "events/subscribe":case "events/unsubscribe":break
     default:throw Error("method")
@@ -135,7 +136,7 @@ export async function realRpc(env:RealSubscriptionSettings,grant:MessageGrant,me
 export type AuthorizedRealSubscription={id:string,grant:MessageGrant,target:RealTarget,sealed:string,expiresAt:number}
 export async function readAuthorizedRealSubscription(env:RealSubscriptionSettings,now=Date.now()):Promise<AuthorizedRealSubscription|null>{
   try{
-    if(env.REAL_MESSAGE_ENABLED!=="true")return null
+    if(!realFeatureEnabled(env,"message"))return null
     const row=await env.DB.prepare("SELECT id,grant_id,client_id,sealed,expires_at_ms FROM real_subscription WHERE slot=1 AND state='active' AND expires_at_ms>?")
       .bind(now).first<{id:string,grant_id:string,client_id:string,sealed:string,expires_at_ms:number}>()
     if(!row||!/^[a-f0-9]{64}$/.test(row.id)||typeof row.sealed!=="string")return null

@@ -63,19 +63,21 @@ test("Notification adapter has no reply or caller-supplied recipient and fails c
   assert.equal(calls,before)
 })
 
-test("Actual Workerd private ingress, stable retry, grant-bound reverse replies and expiry",async t=>{
+for(const mode of ["legacy","unified"])test("Actual Workerd private ingress, stable retry, grant-bound reverse replies and expiry ("+mode+")",async t=>{
   const origin="https://epops.example.org",redirect="https://chatgpt.com/connector_platform_oauth_redirect"
   const owner=randomBytes(32).toString("hex"),signing=randomBytes(32)
   // Test-only wrapper controls the injected clock and awaits the actual Worker
   // waitUntil promises; no production test route or clock binding exists.
   const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
     import {createWorker} from "./src/worker.ts";
-    let clock=Date.now();
+    let clock=Date.now(),override;
     const wait=async ms=>{const result=await fetch("https://fixture-clock.invalid/wake",{method:"POST",body:String(ms)});if(!result.ok)throw Error("fixture wake");await result.body?.cancel();clock+=ms};
     const worker=createWorker(()=>clock,wait);
     export default {async fetch(req,env,ctx){
       const path=new URL(req.url).pathname;
       if(path==="/__fixture/advance"){clock+=Number(await req.text());return new Response(null,{status:204})}
+      if(path==="/__fixture/real-switch"){override=await req.text();return new Response(null,{status:204})}
+      if(override!==undefined)env={...env,REAL_ENABLED:override};
       if(path==="/__fixture/scheduled"||path==="/telegram"){
         const pending=[];const testCtx={waitUntil(p){pending.push(p);ctx.waitUntil(p)}};
         if(path==="/__fixture/scheduled"){await worker.scheduled({},env,testCtx);await Promise.all(pending);return new Response(null,{status:204})}
@@ -94,7 +96,7 @@ test("Actual Workerd private ingress, stable retry, grant-bound reverse replies 
     ratelimits:{PROBE_ADMISSION_LIMIT:{namespace_id:"1006",simple:{limit:100,period:60}}},
     bindings:{ORIGIN:origin,OWNER_KEY:owner,REDIRECT_URI:redirect,
       STORAGE_KEY:randomBytes(32).toString("base64"),CALLBACK_ORIGIN:"https://fixture.openai.com",CALLBACK_DELIVERY_ENABLED:"true",
-      REAL_STORAGE_KEY:randomBytes(32).toString("base64"),REAL_MESSAGE_ENABLED:"true",REAL_TRANSPORT_ENABLED:"true",REAL_PHOTO_ENABLED:"true",REAL_NOTIFY_ENABLED:"true",REAL_REACTION_ENABLED:"true",REAL_ALBUM_ENABLED:"true",
+      REAL_STORAGE_KEY:randomBytes(32).toString("base64"),...(mode==="unified"?{REAL_ENABLED:"true"}:{REAL_MESSAGE_ENABLED:"true",REAL_TRANSPORT_ENABLED:"true",REAL_PHOTO_ENABLED:"true",REAL_NOTIFY_ENABLED:"true",REAL_REACTION_ENABLED:"true",REAL_ALBUM_ENABLED:"true"}),
       TELEGRAM_BOT_TOKEN:botToken,TELEGRAM_OWNER_ID:String(ownerId),TELEGRAM_WEBHOOK_SECRET:secret},
     outboundService:async req=>{
       const u=new URL(req.url)
@@ -348,6 +350,22 @@ test("Actual Workerd private ingress, stable retry, grant-bound reverse replies 
   assert.equal((await album(2001,501,"duplicate")).status,204)
   assert.equal(deliveries.length,albumStart+1)
   assert.ok((await db.prepare("SELECT sealed FROM real_album_members").all()).results.every(r=>r.sealed===null))
+  if(mode==="unified"){
+    const beforeOff=await db.prepare("SELECT * FROM real_subscription").first()
+    const before={deliveries:deliveries.length,telegram:telegram.length,notifications:notifications.length,photos:photoRequests.length}
+    const setSwitch=value=>send("/__fixture/real-switch",{method:"POST",body:value})
+    assert.equal((await setSwitch("false")).status,204)
+    const disabled=await call(real.access_token,"tools/list")
+    assert.ok(disabled.status!==200||disabled.body.error)
+    assert.equal((await call(probe.access_token,"ping")).status,200)
+    assert.equal((await ingress(3000,600,"disabled synthetic")).status,503)
+    await tick()
+    assert.deepEqual({deliveries:deliveries.length,telegram:telegram.length,notifications:notifications.length,photos:photoRequests.length},before)
+    assert.deepEqual(await db.prepare("SELECT * FROM real_subscription").first(),beforeOff)
+    assert.equal((await setSwitch("true")).status,204)
+    assert.equal((await call(real.access_token,"ping")).status,200)
+    assert.deepEqual(await db.prepare("SELECT * FROM real_subscription").first(),beforeOff)
+  }
   // Revocation during download must prevent image result from leaving Worker.
   assert.equal((await photoIngress(5,55,"second synthetic photo")).status,204)
   const pendingPhoto=(await rows())[4]
