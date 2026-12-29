@@ -31,8 +31,13 @@ Planned, not released or date commitments:
   supports them safely.
 - Guided fresh-account setup, connection renewal, restart recovery,
   installation, updates and retirement.
-- Evaluate documents, voice and video separately, then pending-task actions
-  and notification grouping under their own privacy and lifecycle review.
+- Prioritize private document and file transfer next, starting with owner-sent
+  Telegram files (including text logs). Require bounded size and retention,
+  request-scoped authenticated MCP access, preserved filename/type/caption,
+  explicit delivery or rejection status, no public download URLs and no
+  automatic execution. Review outbound file delivery separately before enabling it.
+- Evaluate voice and video separately, then pending-task actions and
+  notification grouping under their own privacy and lifecycle review.
 
 Multi-user or group access, a hosted service, another AI model or server,
 automatic approvals, shared tenancy, analytics and alternate messaging
