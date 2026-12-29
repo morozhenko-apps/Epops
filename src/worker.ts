@@ -1,6 +1,7 @@
 import { AuthorizationError, OAuthProvider, getOAuthApi, type OAuthProviderOptions, type AuthRequest, type OAuthHelpers } from "@cloudflare/workers-oauth-provider"
 import { rpc, probe, type Settings } from "./transport.ts"
-import { telegramIngress, maintainRealMessages, replyRealMessage, readPrivatePhoto } from "./real-runtime.ts"
+import { telegramIngress, maintainRealMessages, replyRealMessage, readPrivatePhoto, notifyRealOwner } from "./real-runtime.ts"
+import { NOTIFY_TOOL } from "./notification-contract.ts"
 import { PHOTO_TOOL } from "./photo-contract.ts"
 import { realRpc } from "./real-subscription.ts"
 import { exactOwnerScope, PROBE_SUBJECT, MESSAGE_SUBJECT, verifiedMessageGrant, type MessageGrant } from "./message-scope.ts"
@@ -17,6 +18,7 @@ type Env = Settings & {
   REAL_STORAGE_KEY?: string
   REAL_TRANSPORT_ENABLED?: string
   REAL_PHOTO_ENABLED?: string
+  REAL_NOTIFY_ENABLED?: string
   TELEGRAM_BOT_TOKEN?: string
   TELEGRAM_OWNER_ID?: string
   TELEGRAM_WEBHOOK_SECRET?: string
@@ -95,6 +97,11 @@ async function mcp(req:Request,env:Env,grant?:MessageGrant,clock=Date.now) {
   if(msg.id===undefined) return msg.method.startsWith("notifications/")?fail(202):fail(400)
   const base={id:msg.id,jsonrpc:"2.0"}
   try {
+    if(grant&&msg.method==="tools/call"&&msg.params?.name===NOTIFY_TOOL){
+      const denied=await admission(env,"notify")
+      if(denied)return denied
+      return Response.json({...base,result:await notifyRealOwner(env,grant,msg.params,clock)})
+    }
     return Response.json({...base,result:await (grant?(msg.method==="tools/call"?(msg.params?.name===PHOTO_TOOL?readPrivatePhoto(env,grant,msg.params,clock):replyRealMessage(env,grant,msg.params??{},clock)):realRpc(env,grant,msg.method,msg.params??{})):rpc(env,msg.method,msg.params??{}))})
   } catch(e) {
     const reason = e instanceof Error ? e.message : ""

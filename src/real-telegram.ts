@@ -18,17 +18,25 @@ export const validReplyText=(text:unknown):text is string=>typeof text==="string
 export async function sendTelegramReply(config:TelegramConfig,route:Route,text:string,send:typeof fetch=fetch):Promise<TelegramOutcome>{
   if(route.botId!==config.botId||route.ownerId!==config.ownerId||!safePositive(route.messageId)||!validReplyText(text)||
     telegramConfig({TELEGRAM_BOT_TOKEN:config.token,TELEGRAM_OWNER_ID:String(config.ownerId),TELEGRAM_WEBHOOK_SECRET:config.webhookSecret})?.botId!==config.botId)return "failed"
+  const outcome=await sendPrivateText(config,text,route.messageId,send)
+  return outcome==="sent"?"replied":outcome
+}
+export async function sendTelegramNotification(config:TelegramConfig,text:string,send:typeof fetch=fetch):Promise<"sent"|"failed"|"unknown">{
+  if(!validReplyText(text)||telegramConfig({TELEGRAM_BOT_TOKEN:config.token,TELEGRAM_OWNER_ID:String(config.ownerId),TELEGRAM_WEBHOOK_SECRET:config.webhookSecret})?.botId!==config.botId)return "failed"
+  return sendPrivateText(config,text,undefined,send)
+}
+async function sendPrivateText(config:TelegramConfig,text:string,messageId:number|undefined,send:typeof fetch):Promise<"sent"|"failed"|"unknown">{
   try{
     const response=await send("https://api.telegram.org/bot"+config.token+"/sendMessage",{
       method:"POST",headers:{"Content-Type":"application/json"},redirect:"manual",signal:AbortSignal.timeout(8000),
-      body:JSON.stringify({chat_id:route.ownerId,text,reply_parameters:{message_id:route.messageId,allow_sending_without_reply:false}})
+      body:JSON.stringify({chat_id:config.ownerId,text,...(messageId===undefined?{}:{reply_parameters:{message_id:messageId,allow_sending_without_reply:false}})})
     })
     if(response.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json"){
       await response.body?.cancel();return "unknown"
     }
     const value=JSON.parse(new TextDecoder("utf-8",{fatal:true,ignoreBOM:false}).decode(await boundedBody(response,65536)))
     if(response.status===200&&value?.ok===true&&safePositive(value.result?.message_id)&&value.result?.chat?.type==="private"&&
-      value.result.chat.id===route.ownerId&&value.result?.reply_to_message?.message_id===route.messageId)return "replied"
+      value.result.chat.id===config.ownerId&&(messageId===undefined||value.result?.reply_to_message?.message_id===messageId))return "sent"
     if(response.status>=400&&response.status<500&&value?.ok===false&&value.error_code===response.status)return "failed"
     return "unknown"
   }catch{return "unknown"}

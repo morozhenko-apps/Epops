@@ -1,15 +1,17 @@
 import {inspectTelegram} from "./ingress.ts"
 import {fetchPrivatePhoto} from "./real-photo.ts"
+import {NOTIFY_TOOL,notificationId} from "./notification-contract.ts"
+import {activeNotification,claimNotification,finishNotification,notificationTag,sweepNotifications,type NotificationOutcome} from "./real-notification-store.ts"
 import {PHOTO_TOOL} from "./photo-contract.ts"
 import {readRealPhotoMetadata,stillRealPhotoReadable,activeRealClaim,claimRealEvent,claimRealReply,enqueueRealMessage,finishRealEvent,finishRealReply,sweepRealMessages} from "./real-message-store.ts"
 import {readAuthorizedRealSubscription,realStorageKey,stillAuthorizedRealSubscription,sweepRealSubscription,type RealSubscriptionSettings,type AuthorizedRealSubscription} from "./real-subscription.ts"
-import {telegramConfig,sendTelegramReply,validReplyText,type TelegramConfig} from "./real-telegram.ts"
+import {telegramConfig,sendTelegramReply,sendTelegramNotification,validReplyText,type TelegramConfig} from "./real-telegram.ts"
 import {eventName,replyName,signingKey,signedDelivery} from "./events.ts"
 import {assertPublicCallbackDns} from "./public-callback-dns.ts"
 import type {MessageGrant} from "./message-scope.ts"
 import {providerOrigin} from "./callback-origin.ts"
 
-export type RealRuntimeSettings=RealSubscriptionSettings&{REAL_TRANSPORT_ENABLED?:string,REAL_PHOTO_ENABLED?:string,TELEGRAM_BOT_TOKEN?:string,TELEGRAM_OWNER_ID?:string,TELEGRAM_WEBHOOK_SECRET?:string}
+export type RealRuntimeSettings=RealSubscriptionSettings&{REAL_TRANSPORT_ENABLED?:string,REAL_PHOTO_ENABLED?:string,REAL_NOTIFY_ENABLED?:string,TELEGRAM_BOT_TOKEN?:string,TELEGRAM_OWNER_ID?:string,TELEGRAM_WEBHOOK_SECRET?:string}
 const fail=(status:number)=>new Response(null,{status,headers:{"Cache-Control":"no-store"}})
 const sameGrant=(a:MessageGrant,b:MessageGrant)=>a.grantId===b.grantId&&a.clientId===b.clientId
 function configured(env:RealRuntimeSettings):TelegramConfig|null{
@@ -109,6 +111,10 @@ export async function replyRealMessage(env:RealRuntimeSettings,grant:MessageGran
  * expired payloads. Missing migration fails closed; no production Cron here. */
 export async function maintainRealMessages(env:RealRuntimeSettings,now=Date.now):Promise<void>{
   try{await sweepRealMessages(env.DB,now());await sweepRealSubscription(env,now());await dispatchRealEvents(env,now)}catch{console.warn("epops.real_maintenance_unconfirmed")}
+  // Optional additive capability; its maintenance must not interfere with text.
+  try{
+    if(await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='real_notifications'").first())await sweepNotifications(env.DB,now())
+  }catch{console.warn("epops.notification_maintenance_unconfirmed")}
 }
 
 /** Return one transient MCP image, never a URL or persistent media bytes. */
@@ -126,4 +132,36 @@ export async function readPrivatePhoto(env:RealRuntimeSettings,grant:MessageGran
     const image=await fetchPrivatePhoto(config,snapshot.metadata,authorized)
     return image?{isError:false,content:[image]}:toolResult(false,"Photo unavailable. Use the caption if present.")
   }catch{return toolResult(false,"Photo unavailable. Use the caption if present.")}
+}
+
+/** A private one-shot send, independently gated and bound to the exact active
+ * grant. An ambiguous admission or receipt is never retried automatically. */
+export async function notifyRealOwner(env:RealRuntimeSettings,grant:MessageGrant,p:any,now=Date.now){
+  const config=configured(env),args=p?.arguments
+  if(!config||env.REAL_NOTIFY_ENABLED!=="true"||p?.name!==NOTIFY_TOOL||!args||Object.keys(args).length!==2||
+    !notificationId(args.notification_id)||!validReplyText(args.text))return toolResult(false,"Notification rejected")
+  try{
+    const sub=await readAuthorizedRealSubscription(env,now())
+    if(!sub||!sameGrant(grant,sub.grant))return toolResult(false,"Notification rejected")
+    const id=args.notification_id,tag=await notificationTag(env,id,args.text,grant,config)
+    if(!await stillAuthorizedRealSubscription(env,sub,now()))return toolResult(false,"Notification rejected")
+    const claim=await claimNotification(env.DB,id,tag,now())
+    switch(claim.status){
+      case "sent":return toolResult(true,"accepted (already sent)")
+      case "failed":return toolResult(false,"Notification not sent; not retried")
+      case "unknown":case "sending":return toolResult(false,"Delivery outcome unconfirmed; not retried")
+      case "limited":return toolResult(false,"Notification rate limit reached")
+      case "conflict":return toolResult(false,"Notification rejected")
+      case "claimed":break
+      default:return toolResult(false,"Notification rejected")
+    }
+    let outcome:NotificationOutcome="failed"
+    try{
+      if(await stillAuthorizedRealSubscription(env,sub,now())&&await activeNotification(env.DB,id,claim.token,now()))
+        outcome=await sendTelegramNotification(config,args.text)
+    }catch{outcome="unknown"}
+    const saved=await finishNotification(env.DB,id,claim.token,outcome,now())
+    if(!saved||outcome==="unknown")return toolResult(false,"Delivery outcome unknown; not retried")
+    return outcome==="sent"?toolResult(true,"accepted"):toolResult(false,"Notification not sent")
+  }catch{return toolResult(false,"Delivery not confirmed; not retried")}
 }
