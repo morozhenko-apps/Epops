@@ -93,6 +93,12 @@ test("Actual independent OAuth grants and grant-bound real subscription CAS, rev
   // Same client, separate subjects; the old probe grant is still usable.
   assert.equal((await call(probe.access_token,"ping")).status,200)
   assert.equal((await call(real.access_token,"ping")).status,200)
+  for(const token of [probe.access_token,real.access_token]){
+    const initialize=await call(token,"initialize",{protocolVersion:"2025-11-25"});
+    assert.equal(initialize.status,200);
+    assert.deepEqual(initialize.body.result.serverInfo,{name:"epops",version:"0.2.0"});
+    assert.equal(initialize.body.result.protocolVersion,"2025-11-25");
+  }
   const catalog=(await call(real.access_token,"events/list")).body.result.events[0]
   const identity={name:catalog.name,arguments:{},delivery:{mode:"webhook",url:"https://fixture.openai.com/callback"}}
   const subscribe={...identity,delivery:{...identity.delivery,secret:"whsec_"+randomBytes(32).toString("base64")}}
