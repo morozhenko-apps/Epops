@@ -2,10 +2,13 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import {readFileSync} from "node:fs"
 import {Miniflare} from "miniflare"
+import {claimNotification,finishNotification} from "../src/real-notification-store.ts"
+import {sweepReactionReceipts} from "../src/real-reaction-receipt.ts"
+import {ownerReaction} from "../src/reaction-contract.ts"
 import {dispatchRealEvents} from "../src/real-runtime.ts"
 import {sweepRealSubscription} from "../src/real-subscription.ts"
 import {inspectTelegram} from "../src/ingress.ts"
-import {readRealPhotoMetadata,stillRealPhotoReadable,enqueueRealMessage,hasDueRealEvent,claimRealEvent,finishRealEvent,claimRealReply,finishRealReply,sweepRealMessages,
+import {readRealPhotoMetadata,stillRealPhotoReadable,enqueueRealMessage,enqueueRealReaction,hasDueRealEvent,claimRealEvent,finishRealEvent,claimRealReply,finishRealReply,sweepRealMessages,
   PAYLOAD_LIFETIME_MS,DEDUP_LIFETIME_MS,CLAIM_LEASE_MS,MAX_EVENT_ATTEMPTS} from "../src/real-message-store.ts"
 
 const now=1700000000000
@@ -15,7 +18,7 @@ async function fixture(t){
   const mf=new Miniflare({modules:true,script:"export default {fetch(){return new Response(null)}}",compatibilityDate:"2026-06-01",d1Databases:["DB"]});
   t.after(()=>mf.dispose())
   const db=await mf.getD1Database("DB")
-  for(const name of ["0001_probe.sql","0002_real_messages.sql","0004_real_message_grant.sql","0005_real_photo.sql"])await db.exec(readFileSync("migrations/"+name,"utf8").replaceAll("\n"," ").replaceAll(";",";\n").trim())
+  for(const name of ["0001_probe.sql","0002_real_messages.sql","0004_real_message_grant.sql","0005_real_photo.sql","0006_real_notifications.sql","0007_real_reactions.sql","0008_real_albums.sql"])await db.exec(readFileSync("migrations/"+name,"utf8").replaceAll("\n"," ").replaceAll(";",";\n").trim())
   const key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"])
   return {db,key}
 }
@@ -44,6 +47,22 @@ test("Additive migration preserves existing synthetic subscription and probe",as
   await apply("0005_real_photo.sql")
   const realAfter=await db.prepare("SELECT * FROM real_messages").first()
   assert.deepEqual(realAfter,{...realBefore,sealed_media:null})
+  await apply("0006_real_notifications.sql")
+  const note=crypto.randomUUID()
+  await db.prepare("INSERT INTO real_notifications VALUES(?,?,?,?,'sent',NULL,NULL)").bind(note,"a".repeat(64),now,now+DEDUP_LIFETIME_MS).run()
+  const noteBefore=await db.prepare("SELECT * FROM real_notifications").all()
+  await apply("0007_real_reactions.sql")
+  assert.deepEqual(await db.prepare("SELECT * FROM real_messages").first(),{...realAfter,kind:"message"})
+  assert.deepEqual((await db.prepare("SELECT * FROM real_notifications").all()).results,noteBefore.results)
+  const reactionReceipt=await db.prepare("INSERT INTO real_reaction_receipts(target_tag,intent_id,intent_kind,grant_id,client_id,accepted_at_ms,purge_at_ms) VALUES(?,?,?,?,?,?,?)")
+    .bind("b".repeat(64),note,"notification",grant.grantId,grant.clientId,now,now+DEDUP_LIFETIME_MS).run()
+  assert.equal(reactionReceipt.meta.changes,1)
+  const receiptBefore=(await db.prepare("SELECT * FROM real_reaction_receipts").all()).results
+  const queueBefore=await db.prepare("SELECT * FROM real_messages").first()
+  await apply("0008_real_albums.sql")
+  assert.deepEqual(await db.prepare("SELECT * FROM real_messages").first(),{...queueBefore,album:0})
+  assert.deepEqual((await db.prepare("SELECT * FROM real_reaction_receipts").all()).results,receiptBefore)
+  assert.deepEqual((await db.prepare("SELECT * FROM real_notifications").all()).results,noteBefore.results)
   assert.deepEqual((await db.prepare("SELECT * FROM probes").all()).results,before.results)
   assert.deepEqual((await db.prepare("SELECT * FROM subscriptions").all()).results,sub.results)
   assert.equal(await count(db,"real_messages"),1)
@@ -264,4 +283,75 @@ test("An expired Telegram send receipt is terminal unknown even before maintenan
   assert.ok(due)
   assert.equal(await finishRealReply(store.db,second.requestId,due.token,"replied",later+1),false)
   assert.equal((await row(store.db,second.requestId)).state,"unknown")
+})
+
+
+test("Reaction queue has immutable positive receipt, bound owner grant, monotone admission and no reply or photo",async t=>{
+  const store=await fixture(t),a=await enqueue(store),tag="a".repeat(64)
+  await claimRealEvent(store,grant,now)
+  const reply=await claimRealReply(store,a.requestId,grant,now)
+  assert.equal(await finishRealReply(store.db,a.requestId,reply.token,"replied",now,{tag,grant}),true)
+  assert.equal(await count(store.db,"real_reaction_receipts"),1)
+  const target={botId:7,ownerId:1234,tag,grant,reaction:{updateId:2,targetId:999,date:now/1000,oldEmoji:[],newEmoji:["👍"]}}
+  const outcomes=await Promise.all([enqueueRealReaction(store,target,now),enqueueRealReaction(store,target,now)])
+  assert.deepEqual(outcomes.map(x=>x.status).sort(),["accepted","duplicate"])
+  const accepted=outcomes.find(x=>x.status==="accepted")
+  assert.equal((await row(store.db,accepted.requestId)).kind,"reaction")
+  assert.equal(await claimRealEvent(store,grant,now),null) // OFF
+  assert.equal(await claimRealEvent(store,{grantId:"other",clientId:"other"},now,true),null)
+  const claim=await claimRealEvent(store,grant,now,true)
+  assert.equal(claim.requestId,accepted.requestId)
+  assert.match(claim.text,/informational owner reaction. Do not reply/)
+  assert.match(claim.text,new RegExp(a.requestId))
+  assert.ok(!claim.text.includes("999"))
+  assert.equal(await claimRealReply(store,claim.requestId,grant,now),null)
+  assert.equal(await readRealPhotoMetadata(store,claim.requestId,grant,now),null)
+  assert.equal(await finishRealEvent(store.db,claim.requestId,claim.token,"success",now),true)
+  const done=await row(store.db,claim.requestId)
+  assert.equal(done.event_confirmed,1);assert.equal(done.sealed_text,null);assert.equal(done.sealed_route,null)
+  assert.equal(await claimRealReply(store,claim.requestId,grant,now),null)
+  assert.equal((await enqueueRealReaction(store,{...target,reaction:{...target.reaction,updateId:1}},now)).status,"duplicate")
+  assert.equal((await enqueueRealReaction(store,{...target,tag:"b".repeat(64),reaction:{...target.reaction,updateId:3}},now)).status,"duplicate")
+  const removal={...target,reaction:{...target.reaction,updateId:3,oldEmoji:["👍"],newEmoji:[]}}
+  const removed=await enqueueRealReaction(store,removal,now)
+  assert.equal(removed.status,"accepted")
+  const c=await claimRealEvent(store,grant,now,true)
+  assert.match(c.text,/New emoji \(JSON\): \[\]/)
+  await finishRealEvent(store.db,c.requestId,c.token,"failed",now)
+  assert.equal((await row(store.db,c.requestId)).sealed_text,null)
+})
+test("Owner reaction parser accepts ordinary emoji changes only",()=>{
+  const base={update_id:5,message_reaction:{chat:{type:"private",id:1234},user:{id:1234,is_bot:false},message_id:7,date:1700000000,old_reaction:[],new_reaction:[{type:"emoji",emoji:"👍"}]}}
+  assert.deepEqual(ownerReaction(base,1234),{updateId:5,targetId:7,date:1700000000,oldEmoji:[],newEmoji:["👍"]})
+  for(const delta of [{chat:{type:"group",id:1234}},{user:{id:1,is_bot:false}},{user:{id:1234,is_bot:true}},{actor_chat:{}},{message_id:0},{date:0},
+    {new_reaction:[{type:"custom_emoji",custom_emoji_id:"1"}]},{new_reaction:[{type:"paid"}]},{new_reaction:[{type:"emoji",emoji:"Epops bridge v1"}]},
+    {new_reaction:[{type:"emoji",emoji:"👍"},{type:"emoji",emoji:"👍"}]},{new_reaction:[]},{old_reaction:null}]){
+    assert.equal(ownerReaction({...base,message_reaction:{...base.message_reaction,...delta}},1234),null)
+  }
+  assert.equal(ownerReaction({...base,message:{}},1234),null)
+})
+
+
+test("Reaction receipts are atomically coupled to confirmed sends, not stale or ambiguous claims",async t=>{
+  const store=await fixture(t),db=store.db,tag="b".repeat(64),id=crypto.randomUUID()
+  const notification=await claimNotification(db,id,"c".repeat(64),now)
+  assert.equal(await finishNotification(db,id,notification.token,"sent",now,{tag,grant}),true)
+  const saved=await db.prepare("SELECT * FROM real_reaction_receipts").first()
+  assert.equal(saved.intent_id,id);assert.equal(saved.intent_kind,"notification")
+  const second=crypto.randomUUID(),claim=await claimNotification(db,second,"d".repeat(64),now)
+  // Conflict cannot partially update the sending claim.
+  await assert.rejects(finishNotification(db,second,claim.token,"sent",now,{tag,grant}))
+  assert.equal((await db.prepare("SELECT state FROM real_notifications WHERE notification_id=?").bind(second).first()).state,"sending")
+  assert.equal(await finishNotification(db,second,claim.token,"unknown",now),true)
+  assert.deepEqual(await db.prepare("SELECT * FROM real_reaction_receipts").first(),saved)
+  const a=await enqueue(store)
+  await claimRealEvent(store,grant,now)
+  const reply=await claimRealReply(store,a.requestId,grant,now)
+  assert.equal(await finishRealReply(db,a.requestId,reply.token,"replied",now,{tag:"e".repeat(64),grant:{grantId:"other",clientId:"other"}}),false)
+  assert.equal((await row(db,a.requestId)).state,"telegram_sending")
+  assert.equal(await finishRealReply(db,a.requestId,reply.token,"replied",now+CLAIM_LEASE_MS,{tag:"e".repeat(64),grant}),false)
+  assert.equal((await row(db,a.requestId)).state,"unknown")
+  assert.equal(await count(db,"real_reaction_receipts"),1)
+  await sweepReactionReceipts(db,now+DEDUP_LIFETIME_MS-1);assert.equal(await count(db,"real_reaction_receipts"),1)
+  await sweepReactionReceipts(db,now+DEDUP_LIFETIME_MS);assert.equal(await count(db,"real_reaction_receipts"),0)
 })

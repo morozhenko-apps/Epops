@@ -24,16 +24,26 @@
 | DNS | Exact configured origin, A/AAAA and CNAME, malformed/empty/mixed/nonpublic replies or redirect | Both families checked with fixed resolver; only public answers permit one native callback attempt; no connection pinning claim |
 | Cloud | Unique event from test tenant | Dot calls reply tool with matching marker and request ID |
 | Telegram | Authenticated private text, duplicate, no active grant, expired or changed grant | One durable job; no implicit dispatch/retarget; background gate default OFF |
-| Photo | Disabled, single valid rendition/caption, oversized/unsupported or album | Existing text unchanged; bounded file metadata encrypted, explicit caption fallback, no album assembly |
+| Reply context | Same private owner/bot reply, foreign or unavailable quote, oversized quote, reserved literal marker | Bounded literal quotation only, current request preserved; no history, no new authorization, current reply target |
+| Photo | Disabled, single valid rendition/caption, oversized/unsupported or album while albums OFF | Existing text unchanged; bounded file metadata encrypted, explicit caption-only fallback, no album assembly while disabled |
 | Photo | Foreign grant/request, expired or claimed row, invalid path/size/MIME/signature, revocation during retrieval | No image result or provider fetch without exact authority; no persistent bytes or exposed URL |
 | Photo | Actual isolated image content and separate host acceptance | Verified MCP image block in local test; actual Dot image interpretation remains a live gate |
+| Album migration | Populated prior schema, additive 0007/0008 | Existing message, notification, grant and subscription state preserved; old rows retain ordinary behavior |
+| Album admission | Captionless member, concurrent duplicate/distinct members, changed update order, late part and ten-member cap | One bounded observed part, atomic member count and revision, literal ordered captions; no invented total |
+| Album closure | Quiet/hard deadline, competing close, interrupted wake, expiry or unreadable part | One immutable callback per part, fixed payload deadline, scheduled recovery; no duplicate or invalid-owner delivery |
+| Album index | Default first slot, available/unavailable index, wrong grant, claimed/expired request | One image per authorized call; no index renumbering or broadened scope; old unindexed single-photo call remains valid |
+| Album live | Existing owner grant, refreshed catalog, actual two-photo Telegram album and one reply | One signed event and correct actual image interpretation and reply anchor; real provider timing remains a separate gate |
 | Telegram | Two overlapping tasks finish in reverse order | Correct private replies, no duplicates |
 | Telegram | Reply 4xx, malformed/oversized/mismatched receipt, redirect, timeout, concurrent claim | Positive receipt only; explicit failure or terminal unknown; no blind resend |
 | Notification | Disabled, probe or different grant, invalid UUID/text, recipient supplied | No send or claim; exact message grant and configured private owner only |
 | Notification | Same intent, conflicting reuse, concurrent rate cap, explicit or unknown receipt, expired lease | At most six new claims/minute, one send per UUID, no text stored, terminal outcome and bounded seven-day purge |
+| Reaction receipt | Positive outbound reply/notification, explicit/unknown outcome, stale lease or atomic conflict | Only confirmed send correlates to an opaque seven-day receipt bound to exact grant; no target ID or outgoing text persists |
+| Reaction admission | Private owner standard emoji add/change/remove, unknown target, wrong actor/grant, duplicate or older update | At most one monotone nonreplyable informational event; no photo, reply, or action authorization |
+| Reaction live | Exact allowed update subscription and actual private owner reaction | Verify actual provider receipt and signed informational callback; if unsupported restore message-only subscription, no wider permissions |
 | Recovery | Timeout after Telegram accepts send | Unknown status, no automatic duplicate |
 | Privacy | Inspect synthetic failure logs and teardown | No message content or secrets, revoked access stays revoked |
 
 Offline cases use a simulated receiver. One personal deployment passed initial
-text, photo and notification round trips; fresh-account and failure-recovery
-acceptance remain separate. Keep deployment-specific evidence restricted.
+text, photo and notification round trips; the new reply-context, reaction and
+album capabilities still require separate live acceptance. Fresh-account and
+failure-recovery acceptance remain separate. Keep deployment-specific evidence restricted.

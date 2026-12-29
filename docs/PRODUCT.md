@@ -18,19 +18,20 @@ deployment; see [personal setup](PERSONAL_SETUP.md).
 - Restart, timeouts, retries, revocation, retention and retirement.
 - Account-specific provider limits and tool/event availability.
 
-## Candidates for future work
+## Roadmap
 
-These are proposals, not release commitments or implemented capabilities.
+Planned, not released or date commitments:
 
-- Improve owner-only status, reactions, long responses and safe diagnostics.
-  No public diagnostics, message content or sensitive identifiers.
-- Guided independent setup and verified install, update, uninstall and recovery.
-- Documents in both directions and media albums, only after reviewing
-  supported transport, limits and privacy. Evaluate video and other clients
-  separately.
-- Voice and reply context, subject to platform permission and support.
-- Pending task management, interactive actions and notification grouping,
-  subject to their own authorization and lifecycle review.
+- Recognize replies in the same private conversation, with bounded quoted
+  context. Recognize owner reactions and show truthful message-delivery status.
+- Read multi-photo albums as one request, with explicit handling of delayed
+  or unavailable media. Retain the single-photo and text experience.
+- Improve readable responses, Markdown and copyable code where Telegram
+  supports them safely.
+- Guided fresh-account setup, connection renewal, restart recovery,
+  installation, updates and retirement.
+- Evaluate documents, voice and video separately, then pending-task actions
+  and notification grouping under their own privacy and lifecycle review.
 
 Multi-user or group access, a hosted service, another AI model or server,
 automatic approvals, shared tenancy, analytics and alternate messaging

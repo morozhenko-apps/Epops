@@ -133,6 +133,20 @@ transport uses a configured owner ID, bot token and dedicated webhook secret;
 bot identity comes from the validated token prefix. Never use a caller-supplied
 chat or message ID for replies; verify the decrypted stored bot/owner route.
 
+Incoming replies retain only a bounded quotation from the same private owner
+chat, from the owner or the exact configured bot. External, forwarded,
+threaded, unavailable or unsupported quoted messages do not contribute text.
+Do not fetch history or recurse into another reply. The current owner message
+is preserved; any prior text or caption is limited to 1,024 Unicode code
+points and marked as quoted context, never authorization. Generated bridge
+labels are reserved; ordinary owner text containing them is presented as a
+literal JSON string so it cannot impersonate the envelope. The event remains
+exactly `{request_id,text}` and ordinary text without these labels is unchanged.
+The inbound quotation envelope is limited to 32 KiB of UTF-8; the original
+owner text and outgoing reply retain the existing 4,096-code-point limit.
+The existing encrypted payload lifetime, access checks, deduplication and
+one-shot reply target remain unchanged. No new history store or tool scope.
+
 Telegram replies use only fixed Bot API `sendMessage`, exact plain text and
 `reply_parameters` referring to the original message with no send-without-reply.
 Validate a nonempty bounded text before claiming. Require a bounded, timed,
@@ -183,3 +197,78 @@ for delivery. Only a positive bounded Telegram private-chat/message receipt
 confirms sent; explicit rejection is failed and ambiguous outcomes are
 unknown. Do not retry unknown or failed sends with another UUID. No caller
 can route a message to another recipient. No new storage or service is required.
+
+### Private reaction information
+
+The separately enabled `REAL_REACTION_ENABLED` capability records a positive
+outbound private-chat reply or notification receipt atomically with the
+one-shot terminal outcome. Only an opaque intent UUID, exact grant/client,
+domain-separated HKDF/HMAC correlation of bot, owner and Telegram message,
+and ordering/expiry metadata survive for seven days. No raw target message ID,
+outgoing content or provider response is retained. Failed or unknown sends
+cannot establish correlation. The existing message and notification semantics
+are unchanged when disabled.
+
+The authenticated private owner reaction update can correlate only to one
+unexpired confirmed outbound receipt. Unsupported reaction forms, other
+actors, unknown targets, duplicate and older updates are ignored. A supported
+nonempty standard emoji change is recorded at most once in the existing
+signed callback queue under an explicit nonreplyable kind, prebound to the
+receipt's grant/client. Removal is an informational change as well. Text
+describes the observed change, not the current state or task completion.
+The generated bridge label prohibits reply and authorization; no quotation,
+raw target ID or outgoing content accompanies it. The event schema remains
+exactly `{request_id,text}`. Photo/reply claims exclude the reaction kind;
+callback success or exhaustion clears its encrypted payload. Revocation,
+expiry, retry limits and cleanup remain enforced. The additive migration
+must precede activation; retain disabled flags or revert the Worker to roll
+back without deleting data. Telegram private reaction support must be
+verified in the actual deployment before advertising it.
+
+The reaction kind reuses the queue's terminal-consumed state `replied` only
+after callback success, with `event_confirmed=1`; this is not a Telegram reply
+or delivery receipt and is never eligible for a reply claim. An update arriving
+before its positive outbound receipt is recorded has no proven correlation
+and is not attributed. No provider reaction acknowledgement is sent by this
+capability; source acceptance does not prove private-chat update delivery.
+
+### Private photo albums
+
+The separately enabled album capability also requires private photos. Telegram
+provides a media-group identity, not a final member count. Collect only
+authenticated private owner photo updates of the same bot and group. A
+domain-separated HMAC binds the group and another binds each member; no raw
+group identifier is stored. Atomically deduplicate, append and advance the
+group revision, across all continuations admitting at most ten distinct
+members. Encrypt each member's route, caption/context and bounded photo
+metadata, never media bytes. The original first-accept deadline is fixed:
+payloads expire after 24 hours; receipt correlation is purged after seven
+days from the last accepted member. No retry extends a payload lifetime.
+
+Collect until two seconds without a new member, at most eight seconds from
+first acceptance, or ten members. One bounded first-member wake checks the
+durable condition; the existing minute maintenance trigger recovers a lost
+wake. Compare revision/count before atomically sealing one ordered callback
+request and erasing member payloads. A unique late member becomes a separately
+labelled continuation, never changes an already emitted request. Do not claim
+the group is complete; order the observed members by Telegram message ID and
+anchor replies to the first in that order. The existing private signed event
+wire remains exactly `{request_id,text}`. Its bounded album envelope presents
+each caption/context as literal data and identifies inaccessible images.
+
+The existing photo tool accepts an optional one-based index (1 to 10) only
+when albums are enabled. Its old one-photo request and default first photo
+remain valid. It reads one image per call under the same exact dispatched
+grant, immutable sealed metadata and payload deadline before and after each
+provider operation. Unavailable slots are not renumbered. A catalog Refresh
+is sufficient; no new OAuth scope or pairing. The additive migration precedes
+deployment; disabled flags leave normal messages and legacy photos unchanged,
+with a bounded sweep of abandoned album state. Live acceptance must verify
+real Telegram album delivery, late members and tool metadata before advertising
+this capability.
+
+Album member text is bounded to 16 KiB, the projected album text to 160 KiB
+and its serialized text to 240 KiB (within the existing signed-event limit).
+A deterministically unreadable or wrong-owner part is retired and erased
+without a callback, retaining only bounded deduplication metadata. A
+transient storage failure is not treated as a successful close.
