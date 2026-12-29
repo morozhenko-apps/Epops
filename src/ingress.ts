@@ -1,13 +1,14 @@
+import {inspectAlbum,type AlbumMember} from "./album-contract.ts"
 import {ownerReaction,type OwnerReaction} from "./reaction-contract.ts"
 import {renderIncomingText} from "./reply-context.ts"
 import {photoText,selectPhoto,type OwnerPhoto} from "./photo-contract.ts"
 export type OwnerMessage = { updateId: number, messageId: number, text: string, photo?:OwnerPhoto }
-type Result = { status: 400 | 403 | 405 | 413 | 503 | 204 } | { message: OwnerMessage } | { reaction: OwnerReaction }
+type Result = { status: 400 | 403 | 405 | 413 | 503 | 204 } | { message: OwnerMessage } | { reaction: OwnerReaction } | { album: AlbumMember }
 export const MAX_BYTES = 1024 * 1024
 
 // A message is a candidate for durable enqueue. Only the caller may acknowledge it.
 export async function inspectTelegram(
-  request: Request, owner: number, secret: string, photoEnabled=false, botId?:number,reactionEnabled=false
+  request: Request, owner: number, secret: string, photoEnabled=false, botId?:number,reactionEnabled=false,albumEnabled=false
 ): Promise<Result> {
   if (request.method !== "POST") return { status: 405 }
   if (!Number.isSafeInteger(owner) || owner <= 0 ||
@@ -44,6 +45,10 @@ export async function inspectTelegram(
         m.forward_origin || m.via_bot || m.business_connection_id || m.is_topic_message || m.message_thread_id!==undefined || m.ephemeral_message_id!==undefined || m.receiver_user!==undefined) return { status: 204 }
     if(photoEnabled&&m.photo!==undefined){
       if(!Array.isArray(m.photo)||m.caption!==undefined&&(typeof m.caption!=="string"||[...m.caption].length>1024))return {status:400}
+      if(albumEnabled&&m.media_group_id!==undefined){
+        const album=inspectAlbum(m,update.update_id,owner,botId)
+        return album?{album}:{status:400}
+      }
       const caption=m.caption??""
       if(m.media_group_id!==undefined&&!caption.trim())return {status:204}
       if(!Number.isSafeInteger(m.message_id)||m.message_id<=0)return {status:400}

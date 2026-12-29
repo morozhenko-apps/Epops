@@ -18,7 +18,7 @@ async function fixture(t){
   const mf=new Miniflare({modules:true,script:"export default {fetch(){return new Response(null)}}",compatibilityDate:"2026-06-01",d1Databases:["DB"]});
   t.after(()=>mf.dispose())
   const db=await mf.getD1Database("DB")
-  for(const name of ["0001_probe.sql","0002_real_messages.sql","0004_real_message_grant.sql","0005_real_photo.sql","0006_real_notifications.sql","0007_real_reactions.sql"])await db.exec(readFileSync("migrations/"+name,"utf8").replaceAll("\n"," ").replaceAll(";",";\n").trim())
+  for(const name of ["0001_probe.sql","0002_real_messages.sql","0004_real_message_grant.sql","0005_real_photo.sql","0006_real_notifications.sql","0007_real_reactions.sql","0008_real_albums.sql"])await db.exec(readFileSync("migrations/"+name,"utf8").replaceAll("\n"," ").replaceAll(";",";\n").trim())
   const key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"])
   return {db,key}
 }
@@ -53,6 +53,15 @@ test("Additive migration preserves existing synthetic subscription and probe",as
   const noteBefore=await db.prepare("SELECT * FROM real_notifications").all()
   await apply("0007_real_reactions.sql")
   assert.deepEqual(await db.prepare("SELECT * FROM real_messages").first(),{...realAfter,kind:"message"})
+  assert.deepEqual((await db.prepare("SELECT * FROM real_notifications").all()).results,noteBefore.results)
+  const reactionReceipt=await db.prepare("INSERT INTO real_reaction_receipts(target_tag,intent_id,intent_kind,grant_id,client_id,accepted_at_ms,purge_at_ms) VALUES(?,?,?,?,?,?,?)")
+    .bind("b".repeat(64),note,"notification",grant.grantId,grant.clientId,now,now+DEDUP_LIFETIME_MS).run()
+  assert.equal(reactionReceipt.meta.changes,1)
+  const receiptBefore=(await db.prepare("SELECT * FROM real_reaction_receipts").all()).results
+  const queueBefore=await db.prepare("SELECT * FROM real_messages").first()
+  await apply("0008_real_albums.sql")
+  assert.deepEqual(await db.prepare("SELECT * FROM real_messages").first(),{...queueBefore,album:0})
+  assert.deepEqual((await db.prepare("SELECT * FROM real_reaction_receipts").all()).results,receiptBefore)
   assert.deepEqual((await db.prepare("SELECT * FROM real_notifications").all()).results,noteBefore.results)
   assert.deepEqual((await db.prepare("SELECT * FROM probes").all()).results,before.results)
   assert.deepEqual((await db.prepare("SELECT * FROM subscriptions").all()).results,sub.results)
