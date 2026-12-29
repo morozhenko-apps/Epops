@@ -151,3 +151,26 @@ pending request. Resolve the chat server-side. Claim the request atomically befo
 Do not retry ambiguous Telegram sends blindly. Mark unknown outcomes for reconciliation.
 Track accepted, delivered, replied, failed and unknown separately. Never infer task
 completion from a successful HTTP response.
+
+### Private outbound notifications
+
+The independently enabled `REAL_NOTIFY_ENABLED` capability sends plain text
+only to the configured private owner, with no caller-supplied recipient or
+incoming request. It requires the existing message-only OAuth authorization,
+an exact active subscription and a recheck immediately before the native send.
+Probe grants cannot discover or call it. The owner must explicitly enable
+this capability and refresh the host tool catalog before live acceptance.
+
+Each intended notification uses a random UUID, reused for that intent only.
+A durable one-shot claim admits at most six newly claimed notifications per
+rolling minute per deployment, in addition to the native admission limiter.
+The claim stores no text; a domain-separated HKDF/HMAC tag binds the UUID,
+text, bot, owner and exact grant/client to detect conflicting retries. A
+matching duplicate returns the recorded outcome without another send.
+A conflicting duplicate is rejected. Completed and abandoned claims retain
+only opaque idempotency metadata for seven days, then bounded maintenance
+removes them. An abandoned sending claim becomes unknown, never reclaimable
+for delivery. Only a positive bounded Telegram private-chat/message receipt
+confirms sent; explicit rejection is failed and ambiguous outcomes are
+unknown. Do not retry unknown or failed sends with another UUID. No caller
+can route a message to another recipient. No new storage or service is required.

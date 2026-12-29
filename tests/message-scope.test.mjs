@@ -102,6 +102,8 @@ test("Actual independent OAuth grants and grant-bound real subscription CAS, rev
   assert.ok(!realRow.sealed.includes(subscribe.delivery.url))
   const disabledReply=await call(real.access_token,"tools/call",{name:"epops_reply",arguments:{request_id:crypto.randomUUID(),text:"synthetic"}})
   assert.equal(disabledReply.body.result.isError,true)
+  assert.ok(!(await call(real.access_token,"tools/list")).body.result.tools.some(x=>x.name==="epops_notify"))
+  assert.equal((await call(real.access_token,"tools/call",{name:"epops_notify",arguments:{notification_id:crypto.randomUUID(),text:"synthetic"}})).body.result.isError,true)
   assert.equal((await db.prepare("SELECT count(*) AS n FROM real_messages").first()).n,0)
   assert.equal((await db.prepare("SELECT count(*) AS n FROM subscriptions").first()).n,0)
   const probeResult=(await call(probe.access_token,"events/subscribe",subscribe)).body
