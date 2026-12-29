@@ -47,6 +47,7 @@ non-interactive deployment. The Worker owns the whole dedicated hostname.
 | `REAL_MESSAGE_ENABLED` | Absent or `false` |
 | `REAL_TRANSPORT_ENABLED` | Absent or `false` |
 | `REAL_PHOTO_ENABLED` | Absent or `false`; separate private-photo activation after text and tool-metadata acceptance |
+| `REAL_NOTIFY_ENABLED` | Absent or `false`; separate private-notification activation after text and tool-metadata acceptance |
 | Cron | Absent |
 
 Generate an independent high-entropy 32-byte owner key (64 lowercase
@@ -72,7 +73,7 @@ synthetic subscription or probe row remains.
 For a fresh database apply the entire numbered migration sequence exactly
 once. For an existing synthetic deployment, verify the existing 0001 ledger,
 schema and foreign-key integrity, no unexpected rows, and the precise pending
-0002–0004 migrations. Use D1 Time Travel to capture and verify a recovery point
+numbered migrations (0002–0006 at the current source). Use D1 Time Travel to capture and verify a recovery point
 before remote changes; never export private rows merely to validate them.
 Review the exact SQL and current destination. Only then authorize application
 of the pending migrations in numbered order.
@@ -148,7 +149,9 @@ After verifying the grant, configure dedicated Worker secrets:
 No value belongs in the tracked config. Keep topic and group modes outside
 the text MVP. Photo support requires a separately approved source/migration
 activation, refreshed real tool metadata and task instructions, and one
-synthetic private-photo test. Keep it OFF until then. Configure the approved `REAL_TRANSPORT_ENABLED: "true"`
+synthetic private-photo test. Private notifications also stay OFF until the
+notification migration, exact owner-only tool access and bounded live test are
+approved. Configure the approved `REAL_TRANSPORT_ENABLED: "true"`
 and a single one-minute Cron Trigger (`* * * * *`) on the same Worker.
 Use a dedicated signed-off deployment/configuration step, not a new Worker.
 Verify actual serving configuration and Cron readback before setting a webhook.
@@ -183,7 +186,28 @@ personal message until this test completes. An event webhook HTTP success is
 not proof that the Dot replied, and an ambiguous Telegram send is terminal
 unknown, never an automatic resend.
 
-To stop, disable real transport, stop/remove the exact bot webhook without
+## 6. Optional photo and notification capabilities
+
+Before enabling either optional capability, confirm the applicable additive
+migrations (0005 photo, 0006 notification) are recorded once, the existing
+text subscription and message state are intact, and no new provider credentials
+or permissions are introduced. Enable only the intended flag or flags.
+Refresh the connected client's tool catalog without replacing the existing
+message grant. Update the existing real event task to call `epops_read_photo`
+for the attached pending request before replying; do not make a duplicate task.
+
+Verify the photo capability with one synthetic captioned photo, actual image
+content read by the Dot, one correlated reply and aggregate terminal erasure.
+Verify notifications with one synthetic `epops_notify` call: an exact new
+random UUIDv4 for that message, plain text, an accepted owner-chat delivery
+and aggregate terminal receipt. Reuse an ID only for the same intent; do not
+send a new ID after unknown delivery. The six-new-claims-per-minute limit is
+per deployment; no caller can choose another recipient. No notification text
+or persistent image bytes are stored. Test these live on each new deployment.
+
+## 7. Rollback and retirement
+
+To stop, disable real transport and the optional capabilities, stop/remove the exact bot webhook without
 dropping pending updates, and pause/unsubscribe the exact real event task.
 Revoke only its message grant if necessary, preserving unrelated probe grants.
 Keep the new source/schema and bounded maintenance available for retention

@@ -29,7 +29,9 @@
 | Photo | Actual isolated image content and separate host acceptance | Verified MCP image block in local test; actual Dot image interpretation remains a live gate |
 | Telegram | Two overlapping tasks finish in reverse order | Correct private replies, no duplicates |
 | Telegram | Reply 4xx, malformed/oversized/mismatched receipt, redirect, timeout, concurrent claim | Positive receipt only; explicit failure or terminal unknown; no blind resend |
+| Notification | Disabled, probe or different grant, invalid UUID/text, recipient supplied | No send or claim; exact message grant and configured private owner only |
+| Notification | Same intent, conflicting reuse, concurrent rate cap, explicit or unknown receipt, expired lease | At most six new claims/minute, one send per UUID, no text stored, terminal outcome and bounded seven-day purge |
 | Recovery | Timeout after Telegram accepts send | Unknown status, no automatic duplicate |
 | Privacy | Inspect synthetic failure logs and teardown | No message content or secrets, revoked access stays revoked |
 
-Ingress and selected MCP cases run offline with a simulated receiver. Cloud acceptance remains pending. Record live evidence against a specific SHA.
+Ingress and selected MCP cases run offline with a simulated receiver. The initial text, photo and notification round trips were verified on one personal deployment of the reviewed source (text at `0ea7bf1`, photo and notification at `b671dee`). This does not establish fresh-account setup, every provider condition or all recovery behavior. Record further live evidence against a specific SHA.
