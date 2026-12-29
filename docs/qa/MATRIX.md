@@ -13,6 +13,7 @@
 | OAuth | RFC 9207 approval, denial and validated protocol error | Matching issuer in resource/AS metadata and both response kinds; exact stable callback, preserved state, no code on error |
 | OAuth lifetime | Registered client across one-hour access expiry, successful refresh near registration half-life, unused client | Bounded DCR record survives token expiry; active exchange renews its TTL; failed exchange does not extend an unused registration; grant revocation remains authoritative |
 | OAuth-only | Callback origin absent | OAuth and discovery work; event subscription and delivery remain closed |
+| Real configuration | New switch absent, exact true/false, malformed value or true mixed with retired flags | Absent preserves each exact legacy gate; true without retired flags enables the real suite; false/conflict/invalid deny real scope and transport; synthetic probe and retention remain independent |
 | Real OAuth | Explicit message singleton, probe token, mixed or disabled scope | Separate owner subject and exact stored consent; no automatic upgrade or cross-scope access |
 | Real grant | Revoked/expired grant, missing client, wrong resource, ambiguous listing | No challenge or background send authority; provider KV propagation limitation remains documented |
 | Real subscription | Concurrent verification, renewal failure, unsubscribe in flight | Independent grant-bound slot, exact CAS receipt, no takeover or stale activation |
@@ -25,7 +26,7 @@
 | Cloud | Unique event from test tenant | Dot calls reply tool with matching marker and request ID |
 | Telegram | Authenticated private text, duplicate, no active grant, expired or changed grant | One durable job; no implicit dispatch/retarget; background gate default OFF |
 | Reply context | Same private owner/bot reply, foreign or unavailable quote, oversized quote, reserved literal marker | Bounded literal quotation only, current request preserved; no history, no new authorization, current reply target |
-| Photo | Disabled, single valid rendition/caption, oversized/unsupported or album while albums OFF | Existing text unchanged; bounded file metadata encrypted, explicit caption-only fallback, no album assembly while disabled |
+| Photo | Disabled, single valid rendition/caption, oversized/unsupported or legacy album flag OFF | Existing text unchanged; bounded file metadata encrypted, explicit caption-only fallback, no album assembly under legacy disabled album capability |
 | Photo | Foreign grant/request, expired or claimed row, invalid path/size/MIME/signature, revocation during retrieval | No image result or provider fetch without exact authority; no persistent bytes or exposed URL |
 | Photo | Actual isolated image content and separate host acceptance | Verified MCP image block in local test; actual Dot image interpretation remains a live gate |
 | Album migration | Populated prior schema, additive 0007/0008 | Existing message, notification, grant and subscription state preserved; old rows retain ordinary behavior |

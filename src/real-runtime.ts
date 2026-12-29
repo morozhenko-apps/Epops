@@ -1,3 +1,4 @@
+import {realFeatureEnabled} from "./real-features.ts"
 import {albumTags,appendAlbum,closeAlbum,dueAlbumGroup,sweepAlbums,wakeAlbum} from "./real-album-store.ts"
 import {reactionTargetTag,sweepReactionReceipts,type ReceiptInput} from "./real-reaction-receipt.ts"
 import {inspectTelegram} from "./ingress.ts"
@@ -14,13 +15,13 @@ import {assertPublicCallbackDns} from "./public-callback-dns.ts"
 import type {MessageGrant} from "./message-scope.ts"
 import {providerOrigin} from "./callback-origin.ts"
 
-export type RealRuntimeSettings=RealSubscriptionSettings&{REAL_TRANSPORT_ENABLED?:string,REAL_PHOTO_ENABLED?:string,REAL_NOTIFY_ENABLED?:string,REAL_REACTION_ENABLED?:string,REAL_ALBUM_ENABLED?:string,TELEGRAM_BOT_TOKEN?:string,TELEGRAM_OWNER_ID?:string,TELEGRAM_WEBHOOK_SECRET?:string}
-const albumsEnabled=(env:RealRuntimeSettings)=>env.REAL_PHOTO_ENABLED==="true"&&env.REAL_ALBUM_ENABLED==="true"
+export type RealRuntimeSettings=RealSubscriptionSettings&{TELEGRAM_BOT_TOKEN?:string,TELEGRAM_OWNER_ID?:string,TELEGRAM_WEBHOOK_SECRET?:string}
+const albumsEnabled=(env:RealRuntimeSettings)=>realFeatureEnabled(env,"photo")&&realFeatureEnabled(env,"album")
 const waitDue=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))
 const fail=(status:number)=>new Response(null,{status,headers:{"Cache-Control":"no-store"}})
 const sameGrant=(a:MessageGrant,b:MessageGrant)=>a.grantId===b.grantId&&a.clientId===b.clientId
 function configured(env:RealRuntimeSettings):TelegramConfig|null{
-  if(env.REAL_MESSAGE_ENABLED!=="true"||env.REAL_TRANSPORT_ENABLED!=="true"||
+  if(!realFeatureEnabled(env,"message")||!realFeatureEnabled(env,"transport")||
     !env.CALLBACK_ORIGIN||providerOrigin(env.CALLBACK_ORIGIN)!==env.CALLBACK_ORIGIN||
     (env.CALLBACK_CAPTURE_ENABLED!==undefined&&env.CALLBACK_CAPTURE_ENABLED!=="false"))return null
   return telegramConfig(env)
@@ -28,7 +29,7 @@ function configured(env:RealRuntimeSettings):TelegramConfig|null{
 export async function telegramIngress(req:Request,env:RealRuntimeSettings,ctx:ExecutionContext,now=Date.now,wait=waitDue):Promise<Response>{
   const config=configured(env)
   if(!config)return fail(503)
-  const result=await inspectTelegram(req,config.ownerId,config.webhookSecret,env.REAL_PHOTO_ENABLED==="true",config.botId,env.REAL_REACTION_ENABLED==="true",albumsEnabled(env))
+  const result=await inspectTelegram(req,config.ownerId,config.webhookSecret,realFeatureEnabled(env,"photo"),config.botId,realFeatureEnabled(env,"reaction"),albumsEnabled(env))
   if("status" in result)return fail(result.status)
   if("reaction" in result){
     try{
@@ -83,11 +84,11 @@ async function eventPacket(sub:AuthorizedRealSubscription,claim:{requestId:strin
 export async function dispatchRealEvents(env:RealRuntimeSettings,now=Date.now):Promise<void>{
   try{
     const config=configured(env)
-    if(!config||!await hasDueRealEvent(env.DB,now(),env.REAL_REACTION_ENABLED==="true",albumsEnabled(env)))return
+    if(!config||!await hasDueRealEvent(env.DB,now(),realFeatureEnabled(env,"reaction"),albumsEnabled(env)))return
     const key=await realStorageKey(env)
     const sub=await readAuthorizedRealSubscription(env,now())
     if(!sub)return
-    const claim=await claimRealEvent({db:env.DB,key},sub.grant,now(),env.REAL_REACTION_ENABLED==="true",albumsEnabled(env))
+    const claim=await claimRealEvent({db:env.DB,key},sub.grant,now(),realFeatureEnabled(env,"reaction"),albumsEnabled(env))
     if(!claim)return
     let outcome:"success"|"retryable"|"failed"="retryable"
     try{
@@ -133,7 +134,7 @@ export async function replyRealMessage(env:RealRuntimeSettings,grant:MessageGran
       {
         const response=await sendTelegramReplyReceipt(config,claim,args.text)
         outcome=response.outcome==="sent"?"replied":response.outcome
-        if(response.outcome==="sent"&&env.REAL_REACTION_ENABLED==="true")
+        if(response.outcome==="sent"&&realFeatureEnabled(env,"reaction"))
           receipt={tag:await reactionTargetTag(env,config,response.messageId),grant}
       }
     }catch{outcome="unknown"}
@@ -165,7 +166,7 @@ export async function maintainRealMessages(env:RealRuntimeSettings,now=Date.now)
 /** Return one transient MCP image, never a URL or persistent media bytes. */
 export async function readPrivatePhoto(env:RealRuntimeSettings,grant:MessageGrant,p:any,now=Date.now){
   const config=configured(env),args=p?.arguments
-  if(!config||env.REAL_PHOTO_ENABLED!=="true"||p?.name!==PHOTO_TOOL||!args||typeof args.request_id!=="string"||
+  if(!config||!realFeatureEnabled(env,"photo")||p?.name!==PHOTO_TOOL||!args||typeof args.request_id!=="string"||
     !(Object.keys(args).length===1||albumsEnabled(env)&&Object.keys(args).length===2&&Number.isInteger(args.photo_index)&&args.photo_index>=1&&args.photo_index<=10))
     return toolResult(false,"Photo unavailable. Use the caption if present.")
   try{
@@ -184,7 +185,7 @@ export async function readPrivatePhoto(env:RealRuntimeSettings,grant:MessageGran
  * grant. An ambiguous admission or receipt is never retried automatically. */
 export async function notifyRealOwner(env:RealRuntimeSettings,grant:MessageGrant,p:any,now=Date.now){
   const config=configured(env),args=p?.arguments
-  if(!config||env.REAL_NOTIFY_ENABLED!=="true"||p?.name!==NOTIFY_TOOL||!args||Object.keys(args).length!==2||
+  if(!config||!realFeatureEnabled(env,"notification")||p?.name!==NOTIFY_TOOL||!args||Object.keys(args).length!==2||
     !notificationId(args.notification_id)||!validReplyText(args.text))return toolResult(false,"Notification rejected")
   try{
     const sub=await readAuthorizedRealSubscription(env,now())
@@ -207,7 +208,7 @@ export async function notifyRealOwner(env:RealRuntimeSettings,grant:MessageGrant
       {
         const response=await sendTelegramNotificationReceipt(config,args.text)
         outcome=response.outcome
-        if(response.outcome==="sent"&&env.REAL_REACTION_ENABLED==="true")
+        if(response.outcome==="sent"&&realFeatureEnabled(env,"reaction"))
           receipt={tag:await reactionTargetTag(env,config,response.messageId),grant}
       }
     }catch{outcome="unknown"}
