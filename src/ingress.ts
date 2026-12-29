@@ -1,10 +1,11 @@
-export type OwnerMessage = { updateId: number, messageId: number, text: string }
+import {photoText,selectPhoto,type OwnerPhoto} from "./photo-contract.ts"
+export type OwnerMessage = { updateId: number, messageId: number, text: string, photo?:OwnerPhoto }
 type Result = { status: 400 | 403 | 405 | 413 | 503 | 204 } | { message: OwnerMessage }
 export const MAX_BYTES = 1024 * 1024
 
 // A message is a candidate for durable enqueue. Only the caller may acknowledge it.
 export async function inspectTelegram(
-  request: Request, owner: number, secret: string
+  request: Request, owner: number, secret: string, photoEnabled=false
 ): Promise<Result> {
   if (request.method !== "POST") return { status: 405 }
   if (!Number.isSafeInteger(owner) || owner <= 0 ||
@@ -34,8 +35,17 @@ export async function inspectTelegram(
       return { status: 400 }
     if (m?.chat?.type !== "private" || m.chat.id !== owner ||
         m.from?.id !== owner || m.from.is_bot !== false || m.sender_chat ||
-        m.forward_origin || m.via_bot || m.business_connection_id || m.is_topic_message || m.message_thread_id!==undefined || m.ephemeral_message_id!==undefined || m.receiver_user!==undefined ||
-        typeof m.text !== "string" || !m.text.trim()) return { status: 204 }
+        m.forward_origin || m.via_bot || m.business_connection_id || m.is_topic_message || m.message_thread_id!==undefined || m.ephemeral_message_id!==undefined || m.receiver_user!==undefined) return { status: 204 }
+    if(photoEnabled&&m.photo!==undefined){
+      if(!Array.isArray(m.photo)||m.caption!==undefined&&(typeof m.caption!=="string"||[...m.caption].length>1024))return {status:400}
+      const caption=m.caption??""
+      if(m.media_group_id!==undefined&&!caption.trim())return {status:204}
+      if(!Number.isSafeInteger(m.message_id)||m.message_id<=0)return {status:400}
+      const photo=m.media_group_id===undefined?selectPhoto(m.photo):null
+      const text=photoText(caption,photo?"attached":m.media_group_id!==undefined?"album":"unsupported")
+      return {message:{updateId:update.update_id,messageId:m.message_id,text,...(photo?{photo}:{})}}
+    }
+    if(typeof m.text!=="string"||!m.text.trim())return {status:204}
     if (!Number.isSafeInteger(m.message_id) || m.message_id <= 0)
       return { status: 400 }
     return { message: { updateId: update.update_id, messageId: m.message_id, text: m.text } }

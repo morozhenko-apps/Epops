@@ -1,4 +1,5 @@
 import type { OwnerMessage } from "./ingress.ts"
+import {validOwnerPhoto,type OwnerPhoto} from "./photo-contract.ts"
 import type { MessageGrant } from "./message-scope.ts"
 
 export const PAYLOAD_LIFETIME_MS=24*60*60*1000
@@ -31,12 +32,12 @@ const b64=(buffer:ArrayBuffer|Uint8Array)=>{
   return btoa(result)
 }
 const fromB64=(s:string)=>Uint8Array.from(atob(s),x=>x.charCodeAt(0))
-function aad(requestId:string,purpose:"text"|"route"){return textEncoder.encode("epops:real:v1:"+requestId+":"+purpose)}
-async function seal(key:CryptoKey,requestId:string,purpose:"text"|"route",value:string){
+function aad(requestId:string,purpose:"text"|"route"|"media"){return textEncoder.encode("epops:real:v1:"+requestId+":"+purpose)}
+async function seal(key:CryptoKey,requestId:string,purpose:"text"|"route"|"media",value:string){
   const iv=crypto.getRandomValues(new Uint8Array(12))
   return b64(iv)+"."+b64(await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:aad(requestId,purpose)},key,textEncoder.encode(value)))
 }
-async function open(key:CryptoKey,requestId:string,purpose:"text"|"route",value:string){
+async function open(key:CryptoKey,requestId:string,purpose:"text"|"route"|"media",value:string){
   const parts=value.split(".")
   if(parts.length!==2)throw Error("sealed")
   const iv=fromB64(parts[0]),cipher=fromB64(parts[1])
@@ -54,14 +55,16 @@ function changes(result:D1Result<unknown>,limit=1){
 export async function enqueueRealMessage(store:Store,input:Incoming,now:number):Promise<EnqueueResult>{
   try{
     if(!validTime(now)||!validKey(store.key)||!positiveId(input.botId)||!positiveId(input.ownerId)||
-      !safeId(input.message.updateId)||!positiveId(input.message.messageId)||!validText(input.message.text))return {status:"unconfirmed"}
+      !safeId(input.message.updateId)||!positiveId(input.message.messageId)||!validText(input.message.text)||
+      (input.message.photo!==undefined&&!validOwnerPhoto(input.message.photo)))return {status:"unconfirmed"}
     const requestId=crypto.randomUUID(),eventId=crypto.randomUUID()
     const text=await seal(store.key,requestId,"text",input.message.text)
     const route=await seal(store.key,requestId,"route",JSON.stringify({ownerId:input.ownerId,messageId:input.message.messageId}))
+    const media=input.message.photo?await seal(store.key,requestId,"media",JSON.stringify(input.message.photo)):null
     const result=await store.db.prepare(`INSERT INTO real_messages
-      (request_id,event_id,bot_id,update_id,accepted_at_ms,expires_at_ms,purge_at_ms,state,next_attempt_at_ms,sealed_text,sealed_route)
-      VALUES (?,?,?,?,?,?,?,'queued',?,?,?) ON CONFLICT(bot_id,update_id) DO NOTHING`)
-      .bind(requestId,eventId,input.botId,input.message.updateId,now,now+PAYLOAD_LIFETIME_MS,now+DEDUP_LIFETIME_MS,now,text,route).run()
+      (request_id,event_id,bot_id,update_id,accepted_at_ms,expires_at_ms,purge_at_ms,state,next_attempt_at_ms,sealed_text,sealed_route,sealed_media)
+      VALUES (?,?,?,?,?,?,?,'queued',?,?,?,?) ON CONFLICT(bot_id,update_id) DO NOTHING`)
+      .bind(requestId,eventId,input.botId,input.message.updateId,now,now+PAYLOAD_LIFETIME_MS,now+DEDUP_LIFETIME_MS,now,text,route,media).run()
     return changes(result)===1?{status:"accepted",requestId,eventId}:{status:"duplicate"}
   }catch{return {status:"unconfirmed"}}
 }
@@ -98,7 +101,7 @@ export async function finishRealEvent(db:D1Database,requestId:string,token:strin
   let result:D1Result<unknown>
   if(outcome==="success")result=await db.prepare(`UPDATE real_messages SET state='awaiting_reply',event_confirmed=1,lease_token=NULL,lease_until_ms=NULL
     WHERE request_id=? AND state='event_sending' AND lease_token=? AND expires_at_ms>?`).bind(requestId,token,now).run()
-  else if(outcome==="failed")result=await db.prepare(`UPDATE real_messages SET state='failed',lease_token=NULL,lease_until_ms=NULL,sealed_text=NULL,sealed_route=NULL,dispatch_grant_id=NULL,dispatch_client_id=NULL
+  else if(outcome==="failed")result=await db.prepare(`UPDATE real_messages SET state='failed',lease_token=NULL,lease_until_ms=NULL,sealed_text=NULL,sealed_route=NULL,sealed_media=NULL,dispatch_grant_id=NULL,dispatch_client_id=NULL
     WHERE request_id=? AND state='event_sending' AND lease_token=?`).bind(requestId,token).run()
   else result=await db.prepare(`UPDATE real_messages SET
     state=CASE WHEN event_attempts>=? THEN 'awaiting_reply' ELSE 'queued' END,
@@ -115,7 +118,7 @@ export async function claimRealReply(store:Store,requestId:string,grant:MessageG
   if(!validTime(now)||!validUuid(requestId)||!validKey(store.key)||!validGrant(grant))throw Error("store")
   const token=crypto.randomUUID()
   const row=await store.db.prepare(`UPDATE real_messages SET state='telegram_sending',next_attempt_at_ms=NULL,
-    lease_token=?,lease_until_ms=?,sealed_text=NULL
+    lease_token=?,lease_until_ms=?,sealed_text=NULL,sealed_media=NULL
     WHERE request_id=? AND expires_at_ms>? AND accepted_at_ms<=? AND event_attempts>0 AND dispatch_grant_id=? AND dispatch_client_id=? AND state IN ('queued','event_sending','awaiting_reply')
     RETURNING request_id,lease_token,sealed_route,expires_at_ms,bot_id`).bind(token,now+CLAIM_LEASE_MS,requestId,now,now,grant.grantId,grant.clientId).first<ReplyRow>()
   if(!row)return null
@@ -134,7 +137,7 @@ export async function claimRealReply(store:Store,requestId:string,grant:MessageG
  * request, and every terminal outcome erases both ciphertexts. */
 export async function finishRealReply(db:D1Database,requestId:string,token:string,outcome:ReplyOutcome):Promise<boolean>{
   if(!validUuid(requestId)||!validUuid(token)||!["replied","failed","unknown"].includes(outcome))throw Error("store")
-  return changes(await db.prepare(`UPDATE real_messages SET state=?,lease_token=NULL,lease_until_ms=NULL,sealed_text=NULL,sealed_route=NULL,dispatch_grant_id=NULL,dispatch_client_id=NULL
+  return changes(await db.prepare(`UPDATE real_messages SET state=?,lease_token=NULL,lease_until_ms=NULL,sealed_text=NULL,sealed_route=NULL,sealed_media=NULL,dispatch_grant_id=NULL,dispatch_client_id=NULL
     WHERE request_id=? AND state='telegram_sending' AND lease_token=?`).bind(outcome,requestId,token).run())===1
 }
 
@@ -143,7 +146,7 @@ export async function sweepRealMessages(db:D1Database,now:number,limit=SWEEP_LIM
   if(!validTime(now)||!positiveId(limit)||limit>SWEEP_LIMIT)throw Error("store")
   const result=await db.batch([
     db.prepare(`UPDATE real_messages SET state=CASE WHEN state='telegram_sending' THEN 'unknown' ELSE 'expired' END,
-      next_attempt_at_ms=NULL,lease_token=NULL,lease_until_ms=NULL,sealed_text=NULL,sealed_route=NULL,dispatch_grant_id=NULL,dispatch_client_id=NULL
+      next_attempt_at_ms=NULL,lease_token=NULL,lease_until_ms=NULL,sealed_text=NULL,sealed_route=NULL,sealed_media=NULL,dispatch_grant_id=NULL,dispatch_client_id=NULL
       WHERE request_id IN (SELECT request_id FROM real_messages WHERE state IN ('queued','event_sending','awaiting_reply','telegram_sending')
       AND (expires_at_ms<=? OR (state='telegram_sending' AND lease_until_ms<=?)) ORDER BY expires_at_ms LIMIT ?)`).bind(now,now,limit),
     db.prepare(`UPDATE real_messages SET state='awaiting_reply',lease_token=NULL,lease_until_ms=NULL WHERE request_id IN
@@ -162,4 +165,23 @@ export async function activeRealClaim(db:D1Database,requestId:string,token:strin
   const row=await db.prepare(`SELECT request_id FROM real_messages WHERE request_id=? AND lease_token=? AND dispatch_grant_id=? AND dispatch_client_id=?
     AND state=? AND lease_until_ms>? AND expires_at_ms>?`).bind(requestId,token,grant.grantId,grant.clientId,kind,now,now).first<{request_id:string}>()
   return row?.request_id===requestId
+}
+
+export type RealPhotoSnapshot={requestId:string,metadata:OwnerPhoto,sealedMedia:string,ownerId:number,botId:number,expiresAt:number}
+const pendingPhoto="state IN ('queued','event_sending','awaiting_reply') AND event_attempts>0 AND sealed_media IS NOT NULL AND expires_at_ms>? AND accepted_at_ms<=?"
+/** Exact pending request and dispatched grant only. Bytes are never stored. */
+export async function readRealPhotoMetadata(store:Store,requestId:string,grant:MessageGrant,now:number):Promise<RealPhotoSnapshot|null>{
+  if(!validUuid(requestId)||!validGrant(grant)||!validTime(now)||!validKey(store.key))return null
+  const row=await store.db.prepare(`SELECT bot_id,expires_at_ms,sealed_media,sealed_route FROM real_messages WHERE request_id=? AND dispatch_grant_id=? AND dispatch_client_id=? AND ${pendingPhoto}`)
+    .bind(requestId,grant.grantId,grant.clientId,now,now).first<{bot_id:number,expires_at_ms:number,sealed_media:string,sealed_route:string}>()
+  if(!row)return null
+  const metadata=JSON.parse(await open(store.key,requestId,"media",row.sealed_media)),route=JSON.parse(await open(store.key,requestId,"route",row.sealed_route))
+  if(!validOwnerPhoto(metadata)||!route||Object.keys(route).length!==2||!positiveId(route.ownerId)||!positiveId(route.messageId)||!positiveId(row.bot_id))throw Error("sealed")
+  return {requestId,metadata,sealedMedia:row.sealed_media,ownerId:route.ownerId,botId:row.bot_id,expiresAt:row.expires_at_ms}
+}
+export async function stillRealPhotoReadable(db:D1Database,snapshot:RealPhotoSnapshot,grant:MessageGrant,now:number):Promise<boolean>{
+  if(!validUuid(snapshot.requestId)||!validGrant(grant)||!validTime(now)||snapshot.expiresAt<=now)return false
+  const row=await db.prepare(`SELECT request_id FROM real_messages WHERE request_id=? AND dispatch_grant_id=? AND dispatch_client_id=? AND sealed_media=? AND ${pendingPhoto}`)
+    .bind(snapshot.requestId,grant.grantId,grant.clientId,snapshot.sealedMedia,now,now).first<{request_id:string}>()
+  return row?.request_id===snapshot.requestId
 }

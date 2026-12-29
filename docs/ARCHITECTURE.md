@@ -82,9 +82,40 @@ Before every outgoing attempt recheck the grant and matching active subscription
 its expiry, current lease and logical payload deadline. The callback event ID
 and occurrence timestamp remain stable across retries.
 
+A single-photo request holds only independently AES-GCM-sealed Telegram file
+identity, advertised size and dimensions, bound to the existing random
+request ID and a distinct encryption purpose. The image is never stored in D1,
+KV, R2 or a public URL. Use the existing event's `request_id` as the opaque
+handle; its text labels the attachment and the supplied caption rather than
+exposing file IDs or URLs. A new real-scope-only `epops_read_photo` tool can
+read exactly that pending, dispatched request. It rechecks active subscription,
+grant/client binding, bot/owner, logical deadline and pending state before
+retrieval and after retrieval before returning content. The attachment is
+erased atomically with reply claim or terminal expiry/failure, including
+scheduled sweep. No cross-scope or historical media access.
+
+The tool uses the fixed Telegram Bot API `getFile` endpoint and the fixed
+Telegram file-download host with validated relative path, manual redirects,
+bounded time and actual streamed bytes. Verify the selected file identity,
+advertised byte count, supported JPEG/PNG signature and dimensions, and
+response MIME compatibility. Return only an MCP image content block with
+base64 bytes and its verified MIME; no token, provider URL or persistent
+image bytes. Verification in isolated Workerd covers the wire format, not a
+claim that the target Dot host displays or reasons over the image. A separate
+approved live synthetic-photo acceptance must prove that. Preserve text
+fallback and clearly disclose unavailable media. Albums, voice, documents,
+video and arbitrary attachments remain separate future work.
+
 The exact HTTPS `/telegram` webhook authenticates its dedicated secret before
-reading the body. Ordinary private text only; topic/ephemeral routing is not
-part of this MVP. An accepted durable row triggers one immediate bounded
+reading the body. Ordinary private text and optional single-photo capability; topic/ephemeral
+routing is not part of this MVP. The separate `REAL_PHOTO_ENABLED` flag defaults
+OFF. With photo support enabled, a caption is preserved and the largest
+Telegram rendition with a known size at most 1 MiB and dimensions at most
+2048×2048 is selected. An album is not assembled in this slice; a nonempty
+caption may still be delivered as labeled text without claiming an image.
+Unsupported single-photo renditions likewise produce an honest labeled
+caption fallback. Ordinary text messages and the existing event schema are
+unchanged. An accepted durable row triggers one immediate bounded
 background attempt; an already accepted duplicate does not dispatch again.
 The scheduled handler sweeps bounded expired state and handles at most one due
 event, but no production Cron or webhook is enabled by this source. With no

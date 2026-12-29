@@ -3,10 +3,11 @@ import {activeMessageGrant,type MessageGrant} from "./message-scope.ts"
 import {providerOrigin} from "./callback-origin.ts"
 import {assertPublicCallbackDns} from "./public-callback-dns.ts"
 import {boundedBody,CHALLENGE_LIMIT} from "./bounded-body.ts"
+import {PHOTO_TOOL} from "./photo-contract.ts"
 import {catalog,eventName,fields,replyName,signingKey,signedDelivery} from "./events.ts"
 
 export type RealSubscriptionSettings={DB:D1Database,ORIGIN:string,OAUTH_PROVIDER:OAuthHelpers,REAL_MESSAGE_ENABLED?:string,
-  REAL_STORAGE_KEY?:string,STORAGE_KEY?:string,CALLBACK_ORIGIN?:string,CALLBACK_CAPTURE_ENABLED?:string}
+  REAL_STORAGE_KEY?:string,REAL_PHOTO_ENABLED?:string,STORAGE_KEY?:string,CALLBACK_ORIGIN?:string,CALLBACK_CAPTURE_ENABLED?:string}
 export type RealTarget={url:string,secret:string,previous?:string,rotateUntil?:number}
 type Lease={id:string,state:string,sealed:string|null,expires_at_ms:number,claim_token:string}
 const bytes=(s:string)=>new TextEncoder().encode(s)
@@ -57,7 +58,9 @@ export async function realRpc(env:RealSubscriptionSettings,grant:MessageGrant,me
       capabilities:{events:{},tools:{}},serverInfo:{name:"epops",version:"0.1.0"}}
     case "ping":return {}
     case "events/list":return {events:[catalog]}
-    case "tools/list":return {tools:[{name:replyName,description:"Reply to a pending private owner message.",inputSchema:fields}]}
+    case "tools/list":return {tools:[{name:replyName,description:"Reply to a pending private owner message.",inputSchema:fields},
+      ...(env.REAL_PHOTO_ENABLED==="true"?[{name:PHOTO_TOOL,description:"Read the single attached photo for this exact pending private message, before replying.",
+        inputSchema:{type:"object",properties:{request_id:{type:"string"}},required:["request_id"],additionalProperties:false}}]:[])]}
     case "tools/call":return {isError:true,content:[{type:"text",text:"Real message reply transport is not enabled."}]}
     case "events/subscribe":case "events/unsubscribe":break
     default:throw Error("method")
