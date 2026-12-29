@@ -50,8 +50,7 @@ async function releaseLease(env:RealSubscriptionSettings,id:string,token:string)
   ])
 }
 
-/** Mounted only behind a separately verified message grant. Background sends
- * and real Telegram replies are deliberately absent in this source slice. */
+/** Mounted only behind a separately verified message grant. */
 export async function realRpc(env:RealSubscriptionSettings,grant:MessageGrant,method:string,p:any){
   if(env.REAL_MESSAGE_ENABLED!=="true")throw Error("invalid")
   switch(method){
@@ -112,7 +111,10 @@ export async function realRpc(env:RealSubscriptionSettings,grant:MessageGrant,me
       .bind(id,grant.grantId,grant.clientId,Date.now()).first<{claim_token:string}>()
     if(current?.claim_token!==token)throw Error("concurrent")
     await assertPublicCallbackDns(env.CALLBACK_ORIGIN!)
-    if(Date.now()>=now+leaseMs)throw Error("concurrent")
+    await grantCheck(env,grant)
+    const ready=await env.DB.prepare("SELECT claim_token FROM real_subscription WHERE slot=1 AND id=? AND grant_id=? AND client_id=? AND claim_until_ms>?")
+      .bind(id,grant.grantId,grant.clientId,Date.now()).first<{claim_token:string}>()
+    if(ready?.claim_token!==token||Date.now()>=now+leaseMs)throw Error("concurrent")
     const res=await fetch(target.url,{method:"POST",...packet,redirect:"manual",signal:AbortSignal.timeout(8000)})
     if(!res.ok){await res.body?.cancel();throw Error("callback")}
     const value=JSON.parse(new TextDecoder("utf-8",{fatal:true,ignoreBOM:false}).decode(await boundedBody(res,CHALLENGE_LIMIT))).challenge
@@ -156,8 +158,24 @@ export async function stillAuthorizedRealSubscription(env:RealSubscriptionSettin
   }catch{return false}
 }
 
-/** The slot has no durable purpose after expiry; no callback credentials
- * remain in the active table beyond bounded scheduled cleanup. */
+/** Owner-only operations do not use the callback's signing revision. A fresh
+ * fully validated same identity may have renewed while the operation prepared.
+ * Signed callback sends must instead use stillAuthorizedRealSubscription. */
+export async function stillAuthorizedOwnerSubscription(env:RealSubscriptionSettings,previous:AuthorizedRealSubscription,now=Date.now()):Promise<boolean>{
+  const current=await readAuthorizedRealSubscription(env,now)
+  if(!current||current.id!==previous.id||current.grant.grantId!==previous.grant.grantId||current.grant.clientId!==previous.grant.clientId)return false
+  try{
+    const row=await env.DB.prepare("SELECT id FROM real_subscription WHERE slot=1 AND state='active' AND id=? AND grant_id=? AND client_id=? AND expires_at_ms>?")
+      .bind(current.id,current.grant.grantId,current.grant.clientId,now).first<{id:string}>()
+    return row?.id===current.id
+  }catch{return false}
+}
+
+/** Discard expired confirmed credentials, but preserve an exact live renewal
+ * claim as pending. The old target cannot authorize any message after expiry. */
 export async function sweepRealSubscription(env:RealSubscriptionSettings,now:number):Promise<void>{
-  await env.DB.prepare("DELETE FROM real_subscription WHERE slot=1 AND ((state='active' AND expires_at_ms<=?) OR (state='pending' AND claim_until_ms<=?))").bind(now,now).run()
+  await env.DB.batch([
+    env.DB.prepare("UPDATE real_subscription SET state='pending',sealed=NULL,expires_at_ms=0 WHERE slot=1 AND state='active' AND expires_at_ms<=? AND claim_until_ms>?").bind(now,now),
+    env.DB.prepare("DELETE FROM real_subscription WHERE slot=1 AND ((state='active' AND expires_at_ms<=?) OR (state='pending' AND claim_until_ms<=?))").bind(now,now)
+  ])
 }

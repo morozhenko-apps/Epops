@@ -69,6 +69,18 @@ export async function enqueueRealMessage(store:Store,input:Incoming,now:number):
   }catch{return {status:"unconfirmed"}}
 }
 
+const dueEventTiming="expires_at_ms>? AND accepted_at_ms<=? AND event_attempts<?"
+const dueEventState="((state='queued' AND next_attempt_at_ms<=?) OR (state='event_sending' AND lease_until_ms<=?))"
+const dueEventGrant=(grantId:string,clientId:string)=>`((event_attempts=0 AND dispatch_grant_id IS NULL AND dispatch_client_id IS NULL) OR (dispatch_grant_id=${grantId} AND dispatch_client_id=${clientId}))`
+/** Cheap eligibility only; the actual claim and provider authorization remain
+ * authoritative. The active slot must match any existing dispatch binding. */
+export async function hasDueRealEvent(db:D1Database,now:number):Promise<boolean>{
+  if(!validTime(now))return false
+  return !!await db.prepare(`SELECT 1 FROM real_messages WHERE ${dueEventTiming}
+    AND ${dueEventState} AND EXISTS (SELECT 1 FROM real_subscription s WHERE s.slot=1 AND s.state='active' AND s.expires_at_ms>?
+    AND ${dueEventGrant("s.grant_id","s.client_id")}) LIMIT 1`).bind(now,now,MAX_EVENT_ATTEMPTS,now,now,now).first()
+}
+
 /** Atomic selection and lease acquisition. A stale event lease is recoverable
  * up to the attempt cap. Every claim returns the original request/event IDs. */
 export async function claimRealEvent(store:Store,grant:MessageGrant,now:number):Promise<EventClaim|null>{
@@ -76,9 +88,8 @@ export async function claimRealEvent(store:Store,grant:MessageGrant,now:number):
   const token=crypto.randomUUID()
   const row=await store.db.prepare(`UPDATE real_messages SET state='event_sending',event_attempts=event_attempts+1,
     next_attempt_at_ms=NULL,lease_token=?,lease_until_ms=?,dispatch_grant_id=?,dispatch_client_id=?
-    WHERE request_id=(SELECT request_id FROM real_messages WHERE expires_at_ms>? AND accepted_at_ms<=? AND event_attempts<?
-    AND ((event_attempts=0 AND dispatch_grant_id IS NULL AND dispatch_client_id IS NULL) OR (dispatch_grant_id=? AND dispatch_client_id=?))
-    AND ((state='queued' AND next_attempt_at_ms<=?) OR (state='event_sending' AND lease_until_ms<=?))
+    WHERE request_id=(SELECT request_id FROM real_messages WHERE ${dueEventTiming}
+    AND ${dueEventGrant("?","?")} AND ${dueEventState}
     ORDER BY COALESCE(next_attempt_at_ms,lease_until_ms),accepted_at_ms,request_id LIMIT 1)
     RETURNING request_id,event_id,event_attempts,lease_token,sealed_text,sealed_route,accepted_at_ms,expires_at_ms,bot_id`)
     .bind(token,now+CLAIM_LEASE_MS,grant.grantId,grant.clientId,now,now,MAX_EVENT_ATTEMPTS,grant.grantId,grant.clientId,now,now).first<ClaimRow>()
@@ -128,17 +139,19 @@ export async function claimRealReply(store:Store,requestId:string,grant:MessageG
     if(!route||Object.keys(route).length!==2||!positiveId(route.ownerId)||!positiveId(route.messageId))throw Error("sealed")
     return {requestId,token,ownerId:route.ownerId,messageId:route.messageId,botId:row.bot_id,expiresAt:row.expires_at_ms}
   }catch{
-    await finishRealReply(store.db,requestId,token,"failed")
+    await finishRealReply(store.db,requestId,token,"failed",now)
     throw Error("sealed")
   }
 }
 
-/** Never reclaim a Telegram send. The same token alone may finalize a claimed
- * request, and every terminal outcome erases both ciphertexts. */
-export async function finishRealReply(db:D1Database,requestId:string,token:string,outcome:ReplyOutcome):Promise<boolean>{
-  if(!validUuid(requestId)||!validUuid(token)||!["replied","failed","unknown"].includes(outcome))throw Error("store")
-  return changes(await db.prepare(`UPDATE real_messages SET state=?,lease_token=NULL,lease_until_ms=NULL,sealed_text=NULL,sealed_route=NULL,sealed_media=NULL,dispatch_grant_id=NULL,dispatch_client_id=NULL
-    WHERE request_id=? AND state='telegram_sending' AND lease_token=?`).bind(outcome,requestId,token).run())===1
+/** Never reclaim a Telegram send. A matching receipt after either deadline
+ * is terminal unknown independent of sweep order; no payload is retained. */
+export async function finishRealReply(db:D1Database,requestId:string,token:string,outcome:ReplyOutcome,now:number):Promise<boolean>{
+  if(!validTime(now)||!validUuid(requestId)||!validUuid(token)||!["replied","failed","unknown"].includes(outcome))throw Error("store")
+  const row=await db.prepare(`UPDATE real_messages SET state=CASE WHEN lease_until_ms>? AND expires_at_ms>? THEN ? ELSE 'unknown' END,
+    lease_token=NULL,lease_until_ms=NULL,sealed_text=NULL,sealed_route=NULL,sealed_media=NULL,dispatch_grant_id=NULL,dispatch_client_id=NULL
+    WHERE request_id=? AND state='telegram_sending' AND lease_token=? RETURNING state`).bind(now,now,outcome,requestId,token).first<{state:string}>()
+  return row?.state===outcome
 }
 
 /** Bounded maintenance. Logical claim deadlines apply even if this sweep is delayed. */

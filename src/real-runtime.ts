@@ -3,8 +3,8 @@ import {fetchPrivatePhoto} from "./real-photo.ts"
 import {NOTIFY_TOOL,notificationId} from "./notification-contract.ts"
 import {activeNotification,claimNotification,finishNotification,notificationTag,sweepNotifications,type NotificationOutcome} from "./real-notification-store.ts"
 import {PHOTO_TOOL} from "./photo-contract.ts"
-import {readRealPhotoMetadata,stillRealPhotoReadable,activeRealClaim,claimRealEvent,claimRealReply,enqueueRealMessage,finishRealEvent,finishRealReply,sweepRealMessages} from "./real-message-store.ts"
-import {readAuthorizedRealSubscription,realStorageKey,stillAuthorizedRealSubscription,sweepRealSubscription,type RealSubscriptionSettings,type AuthorizedRealSubscription} from "./real-subscription.ts"
+import {readRealPhotoMetadata,stillRealPhotoReadable,activeRealClaim,hasDueRealEvent,claimRealEvent,claimRealReply,enqueueRealMessage,finishRealEvent,finishRealReply,sweepRealMessages} from "./real-message-store.ts"
+import {readAuthorizedRealSubscription,realStorageKey,stillAuthorizedRealSubscription,stillAuthorizedOwnerSubscription,sweepRealSubscription,type RealSubscriptionSettings,type AuthorizedRealSubscription} from "./real-subscription.ts"
 import {telegramConfig,sendTelegramReply,sendTelegramNotification,validReplyText,type TelegramConfig} from "./real-telegram.ts"
 import {eventName,replyName,signingKey,signedDelivery} from "./events.ts"
 import {assertPublicCallbackDns} from "./public-callback-dns.ts"
@@ -29,10 +29,10 @@ export async function telegramIngress(req:Request,env:RealRuntimeSettings,ctx:Ex
   try{
     const key=await realStorageKey(env)
     const accepted=await enqueueRealMessage({db:env.DB,key},{botId:config.botId,ownerId:config.ownerId,message:result.message},now())
-    if(accepted.status==="unconfirmed")return fail(503)
+    if(accepted.status==="unconfirmed"){console.warn("epops.ingress_store_unconfirmed");return fail(503)}
     if(accepted.status==="accepted")ctx.waitUntil(dispatchRealEvents(env,now))
     return fail(204)
-  }catch{return fail(503)}
+  }catch{console.warn("epops.ingress_store_unconfirmed");return fail(503)}
 }
 
 async function eventPacket(sub:AuthorizedRealSubscription,claim:{requestId:string,eventId:string,acceptedAt:number,text:string},at:number){
@@ -52,7 +52,7 @@ async function eventPacket(sub:AuthorizedRealSubscription,claim:{requestId:strin
 export async function dispatchRealEvents(env:RealRuntimeSettings,now=Date.now):Promise<void>{
   try{
     const config=configured(env)
-    if(!config)return
+    if(!config||!await hasDueRealEvent(env.DB,now()))return
     const key=await realStorageKey(env)
     const sub=await readAuthorizedRealSubscription(env,now())
     if(!sub)return
@@ -97,12 +97,12 @@ export async function replyRealMessage(env:RealRuntimeSettings,grant:MessageGran
     if(!claim)return toolResult(false,"Unknown, already claimed or expired request")
     let outcome:"replied"|"failed"|"unknown"="failed"
     try{
-      if(await stillAuthorizedRealSubscription(env,sub,now())&&
+      if(await stillAuthorizedOwnerSubscription(env,sub,now())&&
         await activeRealClaim(env.DB,claim.requestId,claim.token,grant,"telegram_sending",now())&&now()<claim.expiresAt)
         outcome=await sendTelegramReply(config,claim,args.text)
     }catch{outcome="unknown"}
-    const saved=await finishRealReply(env.DB,claim.requestId,claim.token,outcome)
-    if(!saved||outcome==="unknown")return toolResult(false,"Delivery outcome unknown; not retried")
+    const saved=await finishRealReply(env.DB,claim.requestId,claim.token,outcome,now())
+    if(!saved||outcome==="unknown"){console.warn("epops.reply_receipt_unconfirmed");return toolResult(false,"Delivery outcome unknown; not retried")}
     return outcome==="replied"?toolResult(true,"accepted"):toolResult(false,"Reply not sent")
   }catch{return toolResult(false,"Delivery not confirmed; not retried")}
 }
@@ -127,7 +127,7 @@ export async function readPrivatePhoto(env:RealRuntimeSettings,grant:MessageGran
     if(!sub||!sameGrant(grant,sub.grant))return toolResult(false,"Photo unavailable. Use the caption if present.")
     const snapshot=await readRealPhotoMetadata({db:env.DB,key:await realStorageKey(env)},args.request_id,grant,now())
     if(!snapshot||snapshot.ownerId!==config.ownerId||snapshot.botId!==config.botId)return toolResult(false,"Photo unavailable. Use the caption if present.")
-    const authorized=async()=>await stillAuthorizedRealSubscription(env,sub,now())&&
+    const authorized=async()=>await stillAuthorizedOwnerSubscription(env,sub,now())&&
       await stillRealPhotoReadable(env.DB,snapshot,grant,now())
     const image=await fetchPrivatePhoto(config,snapshot.metadata,authorized)
     return image?{isError:false,content:[image]}:toolResult(false,"Photo unavailable. Use the caption if present.")
@@ -144,7 +144,7 @@ export async function notifyRealOwner(env:RealRuntimeSettings,grant:MessageGrant
     const sub=await readAuthorizedRealSubscription(env,now())
     if(!sub||!sameGrant(grant,sub.grant))return toolResult(false,"Notification rejected")
     const id=args.notification_id,tag=await notificationTag(env,id,args.text,grant,config)
-    if(!await stillAuthorizedRealSubscription(env,sub,now()))return toolResult(false,"Notification rejected")
+    if(!await stillAuthorizedOwnerSubscription(env,sub,now()))return toolResult(false,"Notification rejected")
     const claim=await claimNotification(env.DB,id,tag,now())
     switch(claim.status){
       case "sent":return toolResult(true,"accepted (already sent)")
@@ -157,7 +157,7 @@ export async function notifyRealOwner(env:RealRuntimeSettings,grant:MessageGrant
     }
     let outcome:NotificationOutcome="failed"
     try{
-      if(await stillAuthorizedRealSubscription(env,sub,now())&&await activeNotification(env.DB,id,claim.token,now()))
+      if(await stillAuthorizedOwnerSubscription(env,sub,now())&&await activeNotification(env.DB,id,claim.token,now()))
         outcome=await sendTelegramNotification(config,args.text)
     }catch{outcome="unknown"}
     const saved=await finishNotification(env.DB,id,claim.token,outcome,now())

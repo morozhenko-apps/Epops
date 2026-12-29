@@ -175,7 +175,7 @@ Verify `getWebhookInfo` shows the exact URL, intended update type and
 no unexpected pending updates or errors. The Bot API does not expose the
 configured secret in this readback; test authenticated delivery.
 
-## 5. Bounded live acceptance and rollback
+## 5. Bounded live text acceptance
 
 Send **one synthetic plain-text** message in the approved private chat.
 Verify the exact active real subscription, delivery to the Dot, one

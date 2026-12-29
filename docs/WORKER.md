@@ -72,23 +72,24 @@ Use short bounded requests, no redirects and no response caching in the Worker.
 The subsequent native fetch uses only the validated exact HTTPS origin, with
 redirects disabled and the deployed platform's [outbound IP protections](https://developers.cloudflare.com/workers/runtime-apis/fetch/#outbound-fetch-ip-protections).
 DNS precheck is not explicit connection-address pinning: resolution may change
-before native fetch. This remains an owner-approved synthetic-only trial;
-production requires independent connection-time validation evidence. No real
-Telegram text or personal data may traverse this trial. Disable delivery on
+before native fetch. This section describes the synthetic-only trial. No real Telegram text or
+personal data may traverse the probe scope. For the independently approved
+real-message runtime, the same exact-origin, DNS and native platform boundary
+applies; it is not explicit connection-IP pinning. Disable delivery on
 any unexpected resolver or platform behavior.
 
-## Limits and rollback
+## Synthetic probe limits and rollback
 
 This is a manual single-owner probe. Subscription ciphertext includes callback URL
 and signing keys. D1 also holds opaque IDs, synthetic markers and flags. Expired
 records are swept on the next probe. Grant revocation is not yet linked to subscription
 cleanup. Unsubscribe first, disconnect the plugin, remove the staging Worker and
-dispose of its dedicated KV and D1 after confirming their identities. On an incident
-disable the Worker first. Never reuse these stores for production. A code rollback
-alone cannot revoke grants. A lost storage key requires clean re-pairing.
-
-Production requires durable retries, revocation propagation, rate and body limits,
-runtime egress review, Telegram routing and an independent live acceptance run.
+dispose of its dedicated KV and D1 after confirming their identities only when
+retiring the entire dedicated instance. On an incident disable ingress and
+delivery first. A code rollback alone cannot revoke grants. A lost storage key
+requires clean re-pairing. The separate real-message runtime can reuse this
+instance’s dedicated KV and D1 with its additive schema and separate encryption
+key. See [personal setup](PERSONAL_SETUP.md) for staged activation and rollback.
 
 ## Dedicated custom domain
 
