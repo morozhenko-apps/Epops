@@ -1,3 +1,4 @@
+import {renderIncomingText} from "./reply-context.ts"
 import {photoText,selectPhoto,type OwnerPhoto} from "./photo-contract.ts"
 export type OwnerMessage = { updateId: number, messageId: number, text: string, photo?:OwnerPhoto }
 type Result = { status: 400 | 403 | 405 | 413 | 503 | 204 } | { message: OwnerMessage }
@@ -5,7 +6,7 @@ export const MAX_BYTES = 1024 * 1024
 
 // A message is a candidate for durable enqueue. Only the caller may acknowledge it.
 export async function inspectTelegram(
-  request: Request, owner: number, secret: string, photoEnabled=false
+  request: Request, owner: number, secret: string, photoEnabled=false, botId?:number
 ): Promise<Result> {
   if (request.method !== "POST") return { status: 405 }
   if (!Number.isSafeInteger(owner) || owner <= 0 ||
@@ -42,13 +43,16 @@ export async function inspectTelegram(
       if(m.media_group_id!==undefined&&!caption.trim())return {status:204}
       if(!Number.isSafeInteger(m.message_id)||m.message_id<=0)return {status:400}
       const photo=m.media_group_id===undefined?selectPhoto(m.photo):null
-      const text=photoText(caption,photo?"attached":m.media_group_id!==undefined?"album":"unsupported")
+      const text=renderIncomingText(photoText(caption,photo?"attached":m.media_group_id!==undefined?"album":"unsupported"),m,owner,botId)
+      if(text===null)return {status:400}
       return {message:{updateId:update.update_id,messageId:m.message_id,text,...(photo?{photo}:{})}}
     }
     if(typeof m.text!=="string"||!m.text.trim())return {status:204}
     if (!Number.isSafeInteger(m.message_id) || m.message_id <= 0)
       return { status: 400 }
-    return { message: { updateId: update.update_id, messageId: m.message_id, text: m.text } }
+    const text=renderIncomingText(m.text,m,owner,botId)
+    if(text===null)return {status:400}
+    return { message: { updateId: update.update_id, messageId: m.message_id, text } }
   } catch {
     return { status: 400 }
   } finally {

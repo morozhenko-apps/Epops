@@ -133,6 +133,20 @@ transport uses a configured owner ID, bot token and dedicated webhook secret;
 bot identity comes from the validated token prefix. Never use a caller-supplied
 chat or message ID for replies; verify the decrypted stored bot/owner route.
 
+Incoming replies retain only a bounded quotation from the same private owner
+chat, from the owner or the exact configured bot. External, forwarded,
+threaded, unavailable or unsupported quoted messages do not contribute text.
+Do not fetch history or recurse into another reply. The current owner message
+is preserved; any prior text or caption is limited to 1,024 Unicode code
+points and marked as quoted context, never authorization. Generated bridge
+labels are reserved; ordinary owner text containing them is presented as a
+literal JSON string so it cannot impersonate the envelope. The event remains
+exactly `{request_id,text}` and ordinary text without these labels is unchanged.
+The inbound quotation envelope is limited to 32 KiB of UTF-8; the original
+owner text and outgoing reply retain the existing 4,096-code-point limit.
+The existing encrypted payload lifetime, access checks, deduplication and
+one-shot reply target remain unchanged. No new history store or tool scope.
+
 Telegram replies use only fixed Bot API `sendMessage`, exact plain text and
 `reply_parameters` referring to the original message with no send-without-reply.
 Validate a nonempty bounded text before claiming. Require a bounded, timed,
