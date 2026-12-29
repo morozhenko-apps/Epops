@@ -1,9 +1,8 @@
-# Proposed architecture
+# Architecture
 
 Telegram → Worker → D1 outbox → signed MCP event → Dot → reply tool → Telegram
 
-Use TypeScript and Web APIs for the initial Worker experiment. Keep platform bindings
-outside pure validation. Replace the adapter if runtime tests fail before committing to deployment.
+Use TypeScript and Web APIs. Keep platform bindings outside pure validation.
 
 ## Intake and delivery
 
@@ -33,17 +32,18 @@ correlated reply until expiry. An accepted reply can atomically claim a previous
 dispatched request before the callback result arrives. A late event receipt cannot
 overwrite the reply state. A Telegram reply claim is never reclaimed for another send;
 a crash, expired claim or uncertain provider outcome becomes terminal unknown, not
-an automatic retry. Explicit terminal failures also erase the payload. Compact
+an automatic retry. A late receipt after claim or payload expiry cannot report
+a confirmed reply even if maintenance has not yet run. Explicit terminal failures also erase the payload. Compact
 terminal status and deduplication IDs remain only until their seven-day deadline.
 
-This source-only storage layer does not mount a real ingress route, send any
-message or extend the existing synthetic OAuth grant. Real delivery and reply
-authority require a separately reviewed owner grant, revocation contract and
-runtime activation. All tests use synthetic local D1 and a temporary encryption key.
+The real ingress and delivery runtime are separately gated; neither extends
+the existing synthetic OAuth grant. Authorization and live activation require
+an explicit real-message grant. Offline tests use synthetic local D1 and a
+temporary encryption key.
 
 Authenticate the Telegram secret header before reading. Configure a random 32–256
 character secret. Enforce an inclusive 1 MiB streamed limit. Accept only private owner
-text. Acknowledge ignored updates without side effects. An accepted candidate still
+text and separately enabled single-photo input. Acknowledge ignored updates without side effects. An accepted candidate still
 requires atomic durable enqueue before HTTP success. Uniquely index bot and update ID.
 Persist routing separately from short-lived encrypted payloads. Retain deduplication
 keys across retries. Expire sensitive payloads after completion or a bounded timeout.
@@ -64,12 +64,15 @@ Both retain the exact RFC 9207 issuer, resource, redirect and S256 requirements.
 Real subscriptions use one independent D1 slot, exact verified grant/client
 binding, a dedicated real storage key and purpose-bound ciphertext. A challenge
 reservation exists before the outgoing verification; unsubscribe or a competing
-claim invalidates completion. A failed renewal leaves the existing confirmed
-subscription unchanged. Another active grant cannot silently take over the slot.
+claim invalidates completion. A failed renewal leaves the existing unexpired confirmed
+subscription unchanged. If its old expiry passes during a live renewal reservation,
+maintenance erases the expired target but retains the exact bounded reservation.
+The verification can complete only under that reservation; the old target is
+never authorized after expiry. Another active grant cannot silently take over the slot.
 Only the exact message grant may subscribe, renew or unsubscribe; a probe grant
 cannot read or reply to a real request. Recheck the provider's grant summary,
 client existence, expiry, exact scope and resource before verification and before
-activating its receipt. Background sending will require the same check. Provider
+activating its receipt. Background sending requires the same check. Provider
 KV is eventually consistent: this does not prove instantaneous revocation across
 regions or treat revocation of a single access token as revocation of its whole
 grant. The runtime is separately default OFF (`REAL_TRANSPORT_ENABLED`), even when
@@ -78,8 +81,13 @@ provisioned by source changes. The first event claim durably binds its request
 to the exact active verified grant/client; retries and replies require that
 same binding. A new grant cannot silently adopt a previously dispatched request.
 A grant listing is bounded to four results and any continuation fails closed.
-Before every outgoing attempt recheck the grant and matching active subscription,
-its expiry, current lease and logical payload deadline. The callback event ID
+Before any outgoing attempt recheck the grant and matching active subscription,
+its expiry, current lease and logical payload deadline. Check D1 for eligible
+due work before listing OAuth grants; idle scheduled maintenance must not
+consume KV grant-listing quota. For Telegram replies, photo reads and outbound
+notifications, a fresh validated renewal of the same subscription identity
+(grant, client and callback identity) preserves authority. Signed callback
+delivery still requires the exact target revision used to sign its packet. The callback event ID
 and occurrence timestamp remain stable across retries.
 
 A single-photo request holds only independently AES-GCM-sealed Telegram file
@@ -102,7 +110,8 @@ response MIME compatibility. Return only an MCP image content block with
 base64 bytes and its verified MIME; no token, provider URL or persistent
 image bytes. Verification in isolated Workerd covers the wire format, not a
 claim that the target Dot host displays or reasons over the image. A separate
-approved live synthetic-photo acceptance must prove that. Preserve text
+approved live synthetic-photo acceptance must prove that for each deployment;
+one personal deployment has passed. Preserve text
 fallback and clearly disclose unavailable media. Albums, voice, documents,
 video and arbitrary attachments remain separate future work.
 
