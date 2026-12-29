@@ -2,8 +2,10 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import {readFileSync} from "node:fs"
 import {Miniflare} from "miniflare"
+import {dispatchRealEvents} from "../src/real-runtime.ts"
+import {sweepRealSubscription} from "../src/real-subscription.ts"
 import {inspectTelegram} from "../src/ingress.ts"
-import {readRealPhotoMetadata,stillRealPhotoReadable,enqueueRealMessage,claimRealEvent,finishRealEvent,claimRealReply,finishRealReply,sweepRealMessages,
+import {readRealPhotoMetadata,stillRealPhotoReadable,enqueueRealMessage,hasDueRealEvent,claimRealEvent,finishRealEvent,claimRealReply,finishRealReply,sweepRealMessages,
   PAYLOAD_LIFETIME_MS,DEDUP_LIFETIME_MS,CLAIM_LEASE_MS,MAX_EVENT_ATTEMPTS} from "../src/real-message-store.ts"
 
 const now=1700000000000
@@ -110,11 +112,11 @@ test("Late reply wins over event receipt, only one Telegram claim and terminal e
   assert.equal((await row(store.db,a.requestId)).sealed_text,null)
   assert.equal(await finishRealEvent(store.db,event.requestId,event.token,"success",now+2),false)
   assert.equal(await claimRealReply(store,a.requestId,grant,now+2),null)
-  assert.equal(await finishRealReply(store.db,a.requestId,crypto.randomUUID(),"replied"),false)
-  assert.equal(await finishRealReply(store.db,a.requestId,reply.token,"replied"),true)
+  assert.equal(await finishRealReply(store.db,a.requestId,crypto.randomUUID(),"replied",now+2),false)
+  assert.equal(await finishRealReply(store.db,a.requestId,reply.token,"replied",now+2),true)
   const result=await row(store.db,a.requestId)
   assert.equal(result.state,"replied");assert.equal(result.sealed_text,null);assert.equal(result.sealed_route,null)
-  assert.equal(await finishRealReply(store.db,a.requestId,reply.token,"replied"),false)
+  assert.equal(await finishRealReply(store.db,a.requestId,reply.token,"replied",now+2),false)
   assert.equal(await claimRealReply(store,a.requestId,grant,now+2),null)
 })
 
@@ -128,8 +130,8 @@ test("Abandoned Telegram send becomes unknown, explicit failed and unknown outco
     if(outcome==="abandoned"){
       assert.equal(await claimRealReply(store,a.requestId,grant,now+id+CLAIM_LEASE_MS),null)
       assert.equal((await sweepRealMessages(store.db,now+id+CLAIM_LEASE_MS)).erased,1)
-      assert.equal(await finishRealReply(store.db,a.requestId,claim.token,"replied"),false)
-    }else assert.equal(await finishRealReply(store.db,a.requestId,claim.token,outcome),true)
+      assert.equal(await finishRealReply(store.db,a.requestId,claim.token,"replied",now+id+CLAIM_LEASE_MS),false)
+    }else assert.equal(await finishRealReply(store.db,a.requestId,claim.token,outcome,now+id),true)
     const r=await row(store.db,a.requestId)
     assert.equal(r.state,outcome==="abandoned"?"unknown":outcome);assert.equal(r.sealed_text,null);assert.equal(r.sealed_route,null)
     assert.equal(await claimRealReply(store,a.requestId,grant,now+id+CLAIM_LEASE_MS),null)
@@ -204,4 +206,62 @@ test("Encrypted photo metadata belongs only to exact dispatched grant and is era
   assert.equal((await row(store.db,a.requestId)).sealed_media,null)
   assert.equal(await readRealPhotoMetadata(store,a.requestId,grant,now),null)
   assert.equal(await stillRealPhotoReadable(store.db,snapshot,grant,now),false)
+})
+
+test("An idle dispatch does not use OAuth grant listing",async t=>{
+  const store=await fixture(t)
+  await store.db.exec(readFileSync("migrations/0003_real_subscription.sql","utf8").replaceAll("\n"," ").replaceAll(";",";\n").trim())
+  await store.db.prepare("INSERT INTO real_subscription VALUES(1,?,?,?,'active',?,?,NULL,NULL)").bind("a".repeat(64),grant.grantId,grant.clientId,"fixture-sealed",now+60000).run()
+  let lists=0
+  const env={DB:store.db,OAUTH_PROVIDER:{async listUserGrants(){lists++;return {items:[]}}},ORIGIN:"https://fixture.invalid",
+    REAL_MESSAGE_ENABLED:"true",REAL_TRANSPORT_ENABLED:"true",REAL_STORAGE_KEY:Buffer.alloc(32,7).toString("base64"),CALLBACK_ORIGIN:"https://fixture.openai.com",
+    TELEGRAM_BOT_TOKEN:"12345:"+"x".repeat(32),TELEGRAM_OWNER_ID:"1234",TELEGRAM_WEBHOOK_SECRET:"x".repeat(32)}
+  await dispatchRealEvents(env,()=>now)
+  assert.equal(lists,0)
+  const a=await enqueue(store,input(1),now)
+  assert.equal(await hasDueRealEvent(store.db,now-1),false)
+  assert.equal(await hasDueRealEvent(store.db,now),true)
+  await dispatchRealEvents(env,()=>now)
+  assert.equal(lists,1);assert.equal((await row(store.db,a.requestId)).event_attempts,0)
+  const claimed=await claimRealEvent(store,grant,now)
+  assert.equal(await hasDueRealEvent(store.db,now+1),false)
+  assert.equal(await hasDueRealEvent(store.db,now+CLAIM_LEASE_MS),false)
+  await store.db.prepare("UPDATE real_subscription SET expires_at_ms=?").bind(now+2*CLAIM_LEASE_MS).run()
+  assert.equal(await hasDueRealEvent(store.db,now+CLAIM_LEASE_MS),true)
+  await store.db.prepare("UPDATE real_subscription SET grant_id='different'").run()
+  assert.equal(await hasDueRealEvent(store.db,now+CLAIM_LEASE_MS),false)
+  await store.db.prepare("UPDATE real_subscription SET grant_id=?").bind(grant.grantId).run()
+  await finishRealEvent(store.db,a.requestId,claimed.token,"failed",now+1)
+  assert.equal(await hasDueRealEvent(store.db,now+2),false)
+  await dispatchRealEvents(env,()=>now+2);assert.equal(lists,1)
+})
+
+test("An expiring subscription retains only a live renewal reservation",async t=>{
+  const store=await fixture(t)
+  await store.db.exec(readFileSync("migrations/0003_real_subscription.sql","utf8").replaceAll("\n"," ").replaceAll(";",";\n").trim())
+  const id="a".repeat(64),token=crypto.randomUUID()
+  await store.db.prepare("INSERT INTO real_subscription VALUES(1,?,?,?,'active',?,?,?,?)").bind(id,grant.grantId,grant.clientId,"fixture-sealed",now,token,now+1).run()
+  await sweepRealSubscription({DB:store.db},now)
+  const pending=await store.db.prepare("SELECT * FROM real_subscription").first()
+  assert.equal(pending?.state,"pending");assert.equal(pending?.sealed,null);assert.equal(pending?.expires_at_ms,0);assert.equal(pending?.claim_token,token)
+  await sweepRealSubscription({DB:store.db},now+1)
+  assert.equal(await store.db.prepare("SELECT * FROM real_subscription").first(),null)
+})
+
+test("An expired Telegram send receipt is terminal unknown even before maintenance",async t=>{
+  const store=await fixture(t)
+  const accepted=await enqueue(store)
+  const event=await claimRealEvent(store,grant,now)
+  const reply=await claimRealReply(store,accepted.requestId,grant,now)
+  assert.ok(event&&reply)
+  assert.equal(await finishRealReply(store.db,accepted.requestId,reply.token,"replied",now+CLAIM_LEASE_MS),false)
+  const terminal=await row(store.db,accepted.requestId)
+  assert.equal(terminal.state,"unknown");assert.equal(terminal.sealed_route,null);assert.equal(terminal.lease_token,null)
+  assert.equal(await claimRealReply(store,accepted.requestId,grant,now+CLAIM_LEASE_MS),null)
+  const second=await enqueue(store,input(2),now),later=now+PAYLOAD_LIFETIME_MS-1
+  assert.ok(await claimRealEvent(store,grant,later))
+  const due=await claimRealReply(store,second.requestId,grant,later)
+  assert.ok(due)
+  assert.equal(await finishRealReply(store.db,second.requestId,due.token,"replied",later+1),false)
+  assert.equal((await row(store.db,second.requestId)).state,"unknown")
 })

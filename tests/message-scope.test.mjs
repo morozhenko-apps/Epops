@@ -4,6 +4,7 @@ import {readFileSync} from "node:fs"
 import {build} from "esbuild"
 import {Miniflare,Response} from "miniflare"
 import {createHash,randomBytes} from "node:crypto"
+import {sweepRealSubscription} from "../src/real-subscription.ts"
 import {exactOwnerScope,activeMessageGrant,MESSAGE_SUBJECT} from "../src/message-scope.ts"
 
 const origin="https://epops.example.org",redirect="https://chatgpt.com/connector_platform_oauth_redirect"
@@ -122,6 +123,24 @@ test("Actual independent OAuth grants and grant-bound real subscription CAS, rev
   assert.ok((await call(next.access_token,"events/subscribe",subscribe)).body.error)
   assert.deepEqual(await db.prepare("SELECT * FROM real_subscription").first(),realRow)
   failChallenge=false
+  holdChallenge=true
+  let opened,allow
+  const renewalEntered=new Promise(resolve=>opened=resolve)
+  started=opened;release={promise:new Promise(resolve=>allow=resolve)}
+  const pendingRenewal=call(next.access_token,"events/subscribe",subscribe)
+  await Promise.race([renewalEntered,pendingRenewal.then(()=>{throw Error("Verification did not enter the receiver")})])
+  try{
+    const reservation=await db.prepare("SELECT * FROM real_subscription").first()
+    const oldExpiry=reservation.claim_until_ms-1
+    await db.prepare("UPDATE real_subscription SET expires_at_ms=?").bind(oldExpiry).run()
+    await sweepRealSubscription({DB:db},oldExpiry)
+    const pending=await db.prepare("SELECT * FROM real_subscription").first()
+    assert.equal(pending.state,"pending");assert.equal(pending.sealed,null);assert.equal(pending.claim_token,reservation.claim_token)
+    assert.equal(await db.prepare("SELECT id FROM real_subscription WHERE state='active' AND expires_at_ms>?").bind(oldExpiry).first(),null)
+  }finally{allow()}
+  assert.ok((await pendingRenewal).body.result?.id)
+  const renewed=await db.prepare("SELECT * FROM real_subscription").first()
+  assert.equal(renewed.state,"active");assert.ok(renewed.sealed);assert.equal(renewed.claim_token,null)
   holdChallenge=true
   const entered=new Promise(resolve=>started=resolve)
   let resume;release={promise:new Promise(resolve=>resume=resolve)}

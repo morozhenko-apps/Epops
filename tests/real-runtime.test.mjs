@@ -284,6 +284,17 @@ test("Actual Workerd private ingress, stable retry, grant-bound reverse replies 
   assert.equal((await photoIngress(5,55,"second synthetic photo")).status,204)
   const pendingPhoto=(await rows())[4]
   holdPhoto=true
+  const renewalEntered=new Promise(resolve=>photoEntered=resolve)
+  let allowRenewalPhoto;releasePhoto={promise:new Promise(resolve=>allowRenewalPhoto=resolve)}
+  const renewalRead=readPhoto(real.access_token,pendingPhoto.request_id)
+  await Promise.race([renewalEntered,renewalRead.then(()=>{throw Error("Photo did not reach isolated receiver")})])
+  try{
+    const beforeRenewal=await db.prepare("SELECT * FROM real_subscription").first()
+    assert.ok((await call(real.access_token,"events/subscribe",subscribe)).body.result?.id)
+    const afterRenewal=await db.prepare("SELECT * FROM real_subscription").first()
+    assert.equal(afterRenewal.id,beforeRenewal.id);assert.notEqual(afterRenewal.sealed,beforeRenewal.sealed)
+  }finally{allowRenewalPhoto()}
+  assert.equal((await renewalRead).body.result.isError,false)
   const entered=new Promise(resolve=>photoEntered=resolve)
   let resume;releasePhoto={promise:new Promise(resolve=>resume=resolve)}
   const pendingRead=readPhoto(real.access_token,pendingPhoto.request_id)
