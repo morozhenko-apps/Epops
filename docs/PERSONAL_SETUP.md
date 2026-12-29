@@ -46,6 +46,7 @@ non-interactive deployment. The Worker owns the whole dedicated hostname.
 | `CALLBACK_ORIGIN` | Absent until the exact event-receiver origin is observed and approved |
 | `REAL_MESSAGE_ENABLED` | Absent or `false` |
 | `REAL_TRANSPORT_ENABLED` | Absent or `false` |
+| `REAL_PHOTO_ENABLED` | Absent or `false`; separate private-photo activation after text and tool-metadata acceptance |
 | Cron | Absent |
 
 Generate an independent high-entropy 32-byte owner key (64 lowercase
@@ -145,7 +146,9 @@ After verifying the grant, configure dedicated Worker secrets:
 | `TELEGRAM_WEBHOOK_SECRET` | A new independent random URL-safe secret, at least 32 characters |
 
 No value belongs in the tracked config. Keep topic and group modes outside
-the text MVP. Configure the approved `REAL_TRANSPORT_ENABLED: "true"`
+the text MVP. Photo support requires a separately approved source/migration
+activation, refreshed real tool metadata and task instructions, and one
+synthetic private-photo test. Keep it OFF until then. Configure the approved `REAL_TRANSPORT_ENABLED: "true"`
 and a single one-minute Cron Trigger (`* * * * *`) on the same Worker.
 Use a dedicated signed-off deployment/configuration step, not a new Worker.
 Verify actual serving configuration and Cron readback before setting a webhook.

@@ -24,6 +24,9 @@
 | DNS | Exact configured origin, A/AAAA and CNAME, malformed/empty/mixed/nonpublic replies or redirect | Both families checked with fixed resolver; only public answers permit one native callback attempt; no connection pinning claim |
 | Cloud | Unique event from test tenant | Dot calls reply tool with matching marker and request ID |
 | Telegram | Authenticated private text, duplicate, no active grant, expired or changed grant | One durable job; no implicit dispatch/retarget; background gate default OFF |
+| Photo | Disabled, single valid rendition/caption, oversized/unsupported or album | Existing text unchanged; bounded file metadata encrypted, explicit caption fallback, no album assembly |
+| Photo | Foreign grant/request, expired or claimed row, invalid path/size/MIME/signature, revocation during retrieval | No image result or provider fetch without exact authority; no persistent bytes or exposed URL |
+| Photo | Actual isolated image content and separate host acceptance | Verified MCP image block in local test; actual Dot image interpretation remains a live gate |
 | Telegram | Two overlapping tasks finish in reverse order | Correct private replies, no duplicates |
 | Telegram | Reply 4xx, malformed/oversized/mismatched receipt, redirect, timeout, concurrent claim | Positive receipt only; explicit failure or terminal unknown; no blind resend |
 | Recovery | Timeout after Telegram accepts send | Unknown status, no automatic duplicate |
