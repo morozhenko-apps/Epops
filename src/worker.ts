@@ -1,6 +1,7 @@
 import { AuthorizationError, OAuthProvider, getOAuthApi, type OAuthProviderOptions, type AuthRequest, type OAuthHelpers } from "@cloudflare/workers-oauth-provider"
 import { rpc, probe, type Settings } from "./transport.ts"
-import { telegramIngress, maintainRealMessages, replyRealMessage } from "./real-runtime.ts"
+import { telegramIngress, maintainRealMessages, replyRealMessage, readPrivatePhoto } from "./real-runtime.ts"
+import { PHOTO_TOOL } from "./photo-contract.ts"
 import { realRpc } from "./real-subscription.ts"
 import { exactOwnerScope, PROBE_SUBJECT, MESSAGE_SUBJECT, verifiedMessageGrant, type MessageGrant } from "./message-scope.ts"
 import { BodyLimitError, boundedRequest } from "./bounded-body.ts"
@@ -15,6 +16,7 @@ type Env = Settings & {
   REAL_MESSAGE_ENABLED?: string
   REAL_STORAGE_KEY?: string
   REAL_TRANSPORT_ENABLED?: string
+  REAL_PHOTO_ENABLED?: string
   TELEGRAM_BOT_TOKEN?: string
   TELEGRAM_OWNER_ID?: string
   TELEGRAM_WEBHOOK_SECRET?: string
@@ -93,7 +95,7 @@ async function mcp(req:Request,env:Env,grant?:MessageGrant,clock=Date.now) {
   if(msg.id===undefined) return msg.method.startsWith("notifications/")?fail(202):fail(400)
   const base={id:msg.id,jsonrpc:"2.0"}
   try {
-    return Response.json({...base,result:await (grant?(msg.method==="tools/call"?replyRealMessage(env,grant,msg.params??{},clock):realRpc(env,grant,msg.method,msg.params??{})):rpc(env,msg.method,msg.params??{}))})
+    return Response.json({...base,result:await (grant?(msg.method==="tools/call"?(msg.params?.name===PHOTO_TOOL?readPrivatePhoto(env,grant,msg.params,clock):replyRealMessage(env,grant,msg.params??{},clock)):realRpc(env,grant,msg.method,msg.params??{})):rpc(env,msg.method,msg.params??{}))})
   } catch(e) {
     const reason = e instanceof Error ? e.message : ""
     const error = reason==="callback" ? {code:-32015,message:"Callback verification failed",data:{reason:"challenge_failed"}} :

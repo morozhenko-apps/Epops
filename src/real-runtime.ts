@@ -1,5 +1,7 @@
 import {inspectTelegram} from "./ingress.ts"
-import {activeRealClaim,claimRealEvent,claimRealReply,enqueueRealMessage,finishRealEvent,finishRealReply,sweepRealMessages} from "./real-message-store.ts"
+import {fetchPrivatePhoto} from "./real-photo.ts"
+import {PHOTO_TOOL} from "./photo-contract.ts"
+import {readRealPhotoMetadata,stillRealPhotoReadable,activeRealClaim,claimRealEvent,claimRealReply,enqueueRealMessage,finishRealEvent,finishRealReply,sweepRealMessages} from "./real-message-store.ts"
 import {readAuthorizedRealSubscription,realStorageKey,stillAuthorizedRealSubscription,sweepRealSubscription,type RealSubscriptionSettings,type AuthorizedRealSubscription} from "./real-subscription.ts"
 import {telegramConfig,sendTelegramReply,validReplyText,type TelegramConfig} from "./real-telegram.ts"
 import {eventName,replyName,signingKey,signedDelivery} from "./events.ts"
@@ -7,7 +9,7 @@ import {assertPublicCallbackDns} from "./public-callback-dns.ts"
 import type {MessageGrant} from "./message-scope.ts"
 import {providerOrigin} from "./callback-origin.ts"
 
-export type RealRuntimeSettings=RealSubscriptionSettings&{REAL_TRANSPORT_ENABLED?:string,TELEGRAM_BOT_TOKEN?:string,TELEGRAM_OWNER_ID?:string,TELEGRAM_WEBHOOK_SECRET?:string}
+export type RealRuntimeSettings=RealSubscriptionSettings&{REAL_TRANSPORT_ENABLED?:string,REAL_PHOTO_ENABLED?:string,TELEGRAM_BOT_TOKEN?:string,TELEGRAM_OWNER_ID?:string,TELEGRAM_WEBHOOK_SECRET?:string}
 const fail=(status:number)=>new Response(null,{status,headers:{"Cache-Control":"no-store"}})
 const sameGrant=(a:MessageGrant,b:MessageGrant)=>a.grantId===b.grantId&&a.clientId===b.clientId
 function configured(env:RealRuntimeSettings):TelegramConfig|null{
@@ -19,7 +21,7 @@ function configured(env:RealRuntimeSettings):TelegramConfig|null{
 export async function telegramIngress(req:Request,env:RealRuntimeSettings,ctx:ExecutionContext,now=Date.now):Promise<Response>{
   const config=configured(env)
   if(!config)return fail(503)
-  const result=await inspectTelegram(req,config.ownerId,config.webhookSecret)
+  const result=await inspectTelegram(req,config.ownerId,config.webhookSecret,env.REAL_PHOTO_ENABLED==="true")
   if("status" in result)return fail(result.status)
   if(!validReplyText(result.message.text))return fail(400)
   try{
@@ -107,4 +109,21 @@ export async function replyRealMessage(env:RealRuntimeSettings,grant:MessageGran
  * expired payloads. Missing migration fails closed; no production Cron here. */
 export async function maintainRealMessages(env:RealRuntimeSettings,now=Date.now):Promise<void>{
   try{await sweepRealMessages(env.DB,now());await sweepRealSubscription(env,now());await dispatchRealEvents(env,now)}catch{console.warn("epops.real_maintenance_unconfirmed")}
+}
+
+/** Return one transient MCP image, never a URL or persistent media bytes. */
+export async function readPrivatePhoto(env:RealRuntimeSettings,grant:MessageGrant,p:any,now=Date.now){
+  const config=configured(env),args=p?.arguments
+  if(!config||env.REAL_PHOTO_ENABLED!=="true"||p?.name!==PHOTO_TOOL||!args||Object.keys(args).length!==1||typeof args.request_id!=="string")
+    return toolResult(false,"Photo unavailable. Use the caption if present.")
+  try{
+    const sub=await readAuthorizedRealSubscription(env,now())
+    if(!sub||!sameGrant(grant,sub.grant))return toolResult(false,"Photo unavailable. Use the caption if present.")
+    const snapshot=await readRealPhotoMetadata({db:env.DB,key:await realStorageKey(env)},args.request_id,grant,now())
+    if(!snapshot||snapshot.ownerId!==config.ownerId||snapshot.botId!==config.botId)return toolResult(false,"Photo unavailable. Use the caption if present.")
+    const authorized=async()=>await stillAuthorizedRealSubscription(env,sub,now())&&
+      await stillRealPhotoReadable(env.DB,snapshot,grant,now())
+    const image=await fetchPrivatePhoto(config,snapshot.metadata,authorized)
+    return image?{isError:false,content:[image]}:toolResult(false,"Photo unavailable. Use the caption if present.")
+  }catch{return toolResult(false,"Photo unavailable. Use the caption if present.")}
 }

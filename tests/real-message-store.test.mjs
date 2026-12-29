@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import {readFileSync} from "node:fs"
 import {Miniflare} from "miniflare"
 import {inspectTelegram} from "../src/ingress.ts"
-import {enqueueRealMessage,claimRealEvent,finishRealEvent,claimRealReply,finishRealReply,sweepRealMessages,
+import {readRealPhotoMetadata,stillRealPhotoReadable,enqueueRealMessage,claimRealEvent,finishRealEvent,claimRealReply,finishRealReply,sweepRealMessages,
   PAYLOAD_LIFETIME_MS,DEDUP_LIFETIME_MS,CLAIM_LEASE_MS,MAX_EVENT_ATTEMPTS} from "../src/real-message-store.ts"
 
 const now=1700000000000
@@ -13,7 +13,7 @@ async function fixture(t){
   const mf=new Miniflare({modules:true,script:"export default {fetch(){return new Response(null)}}",compatibilityDate:"2026-06-01",d1Databases:["DB"]});
   t.after(()=>mf.dispose())
   const db=await mf.getD1Database("DB")
-  for(const name of ["0001_probe.sql","0002_real_messages.sql","0004_real_message_grant.sql"])await db.exec(readFileSync("migrations/"+name,"utf8").replaceAll("\n"," ").replaceAll(";",";\n").trim())
+  for(const name of ["0001_probe.sql","0002_real_messages.sql","0004_real_message_grant.sql","0005_real_photo.sql"])await db.exec(readFileSync("migrations/"+name,"utf8").replaceAll("\n"," ").replaceAll(";",";\n").trim())
   const key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"])
   return {db,key}
 }
@@ -36,9 +36,15 @@ test("Additive migration preserves existing synthetic subscription and probe",as
   const sub=await db.prepare("SELECT * FROM subscriptions").all()
   await apply("0002_real_messages.sql")
   await apply("0004_real_message_grant.sql")
+  await db.prepare(`INSERT INTO real_messages(request_id,event_id,bot_id,update_id,accepted_at_ms,expires_at_ms,purge_at_ms,state,event_attempts)
+    VALUES(?,?,?,?,?,?,?,'replied',1)`).bind(crypto.randomUUID(),crypto.randomUUID(),7,2,now,now+PAYLOAD_LIFETIME_MS,now+DEDUP_LIFETIME_MS).run()
+  const realBefore=await db.prepare("SELECT * FROM real_messages").first()
+  await apply("0005_real_photo.sql")
+  const realAfter=await db.prepare("SELECT * FROM real_messages").first()
+  assert.deepEqual(realAfter,{...realBefore,sealed_media:null})
   assert.deepEqual((await db.prepare("SELECT * FROM probes").all()).results,before.results)
   assert.deepEqual((await db.prepare("SELECT * FROM subscriptions").all()).results,sub.results)
-  assert.equal(await count(db,"real_messages"),0)
+  assert.equal(await count(db,"real_messages"),1)
   assert.equal((await db.prepare("SELECT count(*) AS n FROM pragma_foreign_key_check").first()).n,0)
 })
 
@@ -182,4 +188,20 @@ test("Ciphertext tamper and cross-request/purpose swapping fail closed",async t=
   await store.db.prepare("UPDATE real_messages SET sealed_route=sealed_text WHERE request_id=?").bind(b.requestId).run()
   await assert.rejects(claimRealReply(store,b.requestId,grant,now+1),/sealed/)
   const r=await row(store.db,b.requestId);assert.equal(r.state,"failed");assert.equal(r.sealed_route,null);assert.equal(r.sealed_text,null)
+})
+
+test("Encrypted photo metadata belongs only to exact dispatched grant and is erased at claim",async t=>{
+  const store=await fixture(t),photo={fileId:"fixture_file",fileUniqueId:"fixture_unique",bytes:50,width:1,height:1}
+  const a=await enqueue(store,{...input(),message:{...input().message,photo}})
+  const saved=await row(store.db,a.requestId);assert.ok(saved.sealed_media&&!saved.sealed_media.includes(photo.fileId))
+  assert.equal(await readRealPhotoMetadata(store,a.requestId,grant,now),null)
+  const event=await claimRealEvent(store,grant,now);assert.equal(event.requestId,a.requestId)
+  assert.equal(await readRealPhotoMetadata(store,a.requestId,{grantId:"foreign",clientId:"foreign"},now),null)
+  assert.equal(await readRealPhotoMetadata(store,a.requestId,grant,now+PAYLOAD_LIFETIME_MS),null)
+  const snapshot=await readRealPhotoMetadata(store,a.requestId,grant,now)
+  assert.deepEqual(snapshot.metadata,photo);assert.equal(await stillRealPhotoReadable(store.db,snapshot,grant,now),true)
+  const reply=await claimRealReply(store,a.requestId,grant,now);assert.ok(reply)
+  assert.equal((await row(store.db,a.requestId)).sealed_media,null)
+  assert.equal(await readRealPhotoMetadata(store,a.requestId,grant,now),null)
+  assert.equal(await stillRealPhotoReadable(store.db,snapshot,grant,now),false)
 })

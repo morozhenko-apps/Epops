@@ -60,14 +60,16 @@ test("Actual Workerd private ingress, stable retry, grant-bound reverse replies 
       }
       return worker.fetch(req,env,ctx)
     }}`},external:["cloudflare:workers"],bundle:true,format:"esm",write:false,target:"es2022"})
-  const deliveries=[],telegram=[]
+  const deliveries=[],telegram=[],photoRequests=[]
+  const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC","base64")
+  let holdPhoto=false,photoEntered,releasePhoto
   let callbackStatus=200,telegramMode="positive"
   const mf=new Miniflare({modules:true,script:bundle.outputFiles[0].text,compatibilityDate:"2026-06-01",
     compatibilityFlags:["global_fetch_strictly_public"],kvNamespaces:["OAUTH_KV"],d1Databases:["DB"],
     ratelimits:{PROBE_ADMISSION_LIMIT:{namespace_id:"1006",simple:{limit:100,period:60}}},
     bindings:{ORIGIN:origin,OWNER_KEY:owner,REDIRECT_URI:redirect,
       STORAGE_KEY:randomBytes(32).toString("base64"),CALLBACK_ORIGIN:"https://fixture.openai.com",CALLBACK_DELIVERY_ENABLED:"true",
-      REAL_STORAGE_KEY:randomBytes(32).toString("base64"),REAL_MESSAGE_ENABLED:"true",REAL_TRANSPORT_ENABLED:"true",
+      REAL_STORAGE_KEY:randomBytes(32).toString("base64"),REAL_MESSAGE_ENABLED:"true",REAL_TRANSPORT_ENABLED:"true",REAL_PHOTO_ENABLED:"true",
       TELEGRAM_BOT_TOKEN:botToken,TELEGRAM_OWNER_ID:String(ownerId),TELEGRAM_WEBHOOK_SECRET:secret},
     outboundService:async req=>{
       const u=new URL(req.url)
@@ -78,6 +80,17 @@ test("Actual Workerd private ingress, stable retry, grant-bound reverse replies 
           {headers:{"content-type":"application/dns-json"}})
       }
       if(u.origin==="https://api.telegram.org"){
+        if(u.pathname==="/bot"+botToken+"/getFile"){
+          const payload=await req.json();assert.deepEqual(payload,{file_id:"fixture_file"})
+          photoRequests.push("metadata")
+          return new Response(JSON.stringify({ok:true,result:{file_id:"fixture_alias",file_unique_id:"fixture_unique",file_path:"photos/fixture.png",file_size:png.length}}),
+            {headers:{"content-type":"application/json"}})
+        }
+        if(u.pathname==="/file/bot"+botToken+"/photos/fixture.png"){
+          photoRequests.push("download")
+          if(holdPhoto){photoEntered();await releasePhoto.promise}
+          return new Response(png,{headers:{"content-type":"image/png","content-length":String(png.length)}})
+        }
         assert.equal(u.pathname,"/bot"+botToken+"/sendMessage")
         const payload=await req.json();telegram.push(payload)
         assert.equal(payload.chat_id,ownerId);assert.equal(payload.reply_parameters.allow_sending_without_reply,false)
@@ -96,13 +109,16 @@ test("Actual Workerd private ingress, stable retry, grant-bound reverse replies 
     }})
   t.after(()=>mf.dispose())
   const db=await mf.getD1Database("DB")
-  for(const file of ["0001_probe.sql","0002_real_messages.sql","0003_real_subscription.sql","0004_real_message_grant.sql"])
+  for(const file of ["0001_probe.sql","0002_real_messages.sql","0003_real_subscription.sql","0004_real_message_grant.sql","0005_real_photo.sql"])
     await db.exec(readFileSync("migrations/"+file,"utf8").replaceAll("\n"," ").replaceAll(";",";\n").trim())
   const send=(path,init={})=>mf.dispatchFetch(origin+path,{redirect:"manual",...init})
   const json=(path,payload,headers={})=>send(path,{method:"POST",headers:{"content-type":"application/json",...headers},body:JSON.stringify(payload)})
-  const rows=async()=> (await db.prepare("SELECT request_id,event_id,update_id,state,event_attempts,sealed_text,sealed_route,dispatch_grant_id FROM real_messages ORDER BY update_id").all()).results
+  const rows=async()=> (await db.prepare("SELECT request_id,event_id,update_id,state,event_attempts,sealed_text,sealed_route,sealed_media,dispatch_grant_id FROM real_messages ORDER BY update_id").all()).results
   const ingress=(updateId,messageId,text="synthetic",header=secret,chat=ownerId)=>json("/telegram",{update_id:updateId,
     message:{chat:{type:"private",id:chat},from:{id:chat,is_bot:false},message_id:messageId,text}},{"X-Telegram-Bot-Api-Secret-Token":header})
+  const photoIngress=(updateId,messageId,caption)=>json("/telegram",{update_id:updateId,
+    message:{chat:{type:"private",id:ownerId},from:{id:ownerId,is_bot:false},message_id:messageId,caption,
+      photo:[{file_id:"fixture_file",file_unique_id:"fixture_unique",file_size:png.length,width:1,height:1}]}},{"X-Telegram-Bot-Api-Secret-Token":secret})
   const tick=()=>send("/__fixture/scheduled")
   const advance=ms=>send("/__fixture/advance",{method:"POST",body:String(ms)})
   const registration=await json("/register",{client_name:"Fixture",redirect_uris:[redirect],token_endpoint_auth_method:"none"})
@@ -165,16 +181,44 @@ test("Actual Workerd private ingress, stable retry, grant-bound reverse replies 
   telegramMode="failed";const third=(await rows())[2]
   assert.equal((await reply(real.access_token,third.request_id,"third reply")).body.result.isError,true)
   assert.equal((await rows())[2].state,"failed");assert.equal(telegram.length,3)
+  // Photo uses the existing real event schema and an opaque request handle.
+  assert.equal((await photoIngress(4,44,"synthetic photo caption")).status,204)
+  const photo=(await rows())[3],event=deliveries.at(-1)
+  assert.deepEqual(Object.keys(event.data).sort(),["request_id","text"])
+  assert.equal(event.data.request_id,photo.request_id)
+  assert.ok(event.data.text.includes("synthetic photo caption")&&event.data.text.includes("epops_read_photo"))
+  assert.ok(!event.data.text.includes("fixture_file"));assert.ok(photo.sealed_media&&!photo.sealed_media.includes("fixture_file"))
+  const readPhoto=(token,id)=>call(token,"tools/call",{name:"epops_read_photo",arguments:{request_id:id}})
+  assert.ok((await readPhoto(probe.access_token,photo.request_id)).body.error);assert.equal(photoRequests.length,0)
+  assert.equal((await readPhoto(real.access_token,crypto.randomUUID())).body.result.isError,true);assert.equal(photoRequests.length,0)
+  assert.ok((await call(real.access_token,"tools/list")).body.result.tools.some(x=>x.name==="epops_read_photo"))
+  const image=await readPhoto(real.access_token,photo.request_id)
+  assert.deepEqual(image.body.result,{isError:false,content:[{type:"image",mimeType:"image/png",data:png.toString("base64")}]})
+  assert.deepEqual(photoRequests,["metadata","download"])
+  telegramMode="positive"
+  assert.equal((await reply(real.access_token,photo.request_id,"photo understood")).body.result.isError,false)
+  assert.equal((await rows())[3].sealed_media,null)
+  assert.equal((await readPhoto(real.access_token,photo.request_id)).body.result.isError,true);assert.equal(photoRequests.length,2)
+  // Revocation during download must prevent image result from leaving Worker.
+  assert.equal((await photoIngress(5,55,"second synthetic photo")).status,204)
+  const pendingPhoto=(await rows())[4]
+  holdPhoto=true
+  const entered=new Promise(resolve=>photoEntered=resolve)
+  let resume;releasePhoto={promise:new Promise(resolve=>resume=resolve)}
+  const pendingRead=readPhoto(real.access_token,pendingPhoto.request_id)
+  await Promise.race([entered,pendingRead.then(()=>{throw Error("Photo did not reach isolated receiver")})])
   callbackStatus=503
-  assert.equal((await ingress(4,44,"fourth synthetic")).status,204)
+  assert.equal((await ingress(6,66,"fourth synthetic")).status,204)
   const delivered=deliveries.length
   const meta=await (await send("/.well-known/oauth-authorization-server")).json()
   const revoked=await send(new URL(meta.revocation_endpoint).pathname,{method:"POST",
     body:new URLSearchParams({client_id,token:real.refresh_token,token_type_hint:"refresh_token"})});assert.equal(revoked.status,200)
+  resume();assert.equal((await pendingRead).body.result.isError,true)
   await advance(60000);await tick();assert.equal(deliveries.length,delivered)
-  assert.equal((await rows())[3].state,"queued")
+  assert.equal((await rows())[5].state,"queued")
   await advance(24*60*60*1000);await tick()
-  const expired=(await rows())[3];assert.equal(expired.state,"expired");assert.equal(expired.sealed_text,null);assert.equal(expired.sealed_route,null)
+  const expired=(await rows())[5];assert.equal(expired.state,"expired");assert.equal(expired.sealed_text,null);assert.equal(expired.sealed_route,null)
+  assert.equal((await rows())[4].sealed_media,null)
   assert.equal(await db.prepare("SELECT * FROM real_subscription").first(),null)
   await advance(7*24*60*60*1000);await tick();assert.equal((await rows()).length,0)
   assert.equal((await db.prepare("SELECT count(*) AS n FROM probes").first()).n,0)
