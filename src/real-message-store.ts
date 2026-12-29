@@ -1,3 +1,4 @@
+import {validAlbumPhotos} from "./album-contract.ts"
 import type { OwnerMessage } from "./ingress.ts"
 import {validOwnerPhoto,type OwnerPhoto} from "./photo-contract.ts"
 import {reactionText,type OwnerReaction} from "./reaction-contract.ts"
@@ -34,12 +35,12 @@ const b64=(buffer:ArrayBuffer|Uint8Array)=>{
   return btoa(result)
 }
 const fromB64=(s:string)=>Uint8Array.from(atob(s),x=>x.charCodeAt(0))
-function aad(requestId:string,purpose:"text"|"route"|"media"){return textEncoder.encode("epops:real:v1:"+requestId+":"+purpose)}
-async function seal(key:CryptoKey,requestId:string,purpose:"text"|"route"|"media",value:string){
+function aad(requestId:string,purpose:"text"|"route"|"media"|"album-member"){return textEncoder.encode("epops:real:v1:"+requestId+":"+purpose)}
+export async function seal(key:CryptoKey,requestId:string,purpose:"text"|"route"|"media"|"album-member",value:string){
   const iv=crypto.getRandomValues(new Uint8Array(12))
   return b64(iv)+"."+b64(await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:aad(requestId,purpose)},key,textEncoder.encode(value)))
 }
-async function open(key:CryptoKey,requestId:string,purpose:"text"|"route"|"media",value:string){
+export async function open(key:CryptoKey,requestId:string,purpose:"text"|"route"|"media"|"album-member",value:string){
   const parts=value.split(".")
   if(parts.length!==2)throw Error("sealed")
   const iv=fromB64(parts[0]),cipher=fromB64(parts[1])
@@ -108,25 +109,25 @@ const dueEventState="((state='queued' AND next_attempt_at_ms<=?) OR (state='even
 const dueEventGrant=(grantId:string,clientId:string)=>`((event_attempts=0 AND dispatch_grant_id IS NULL AND dispatch_client_id IS NULL) OR (dispatch_grant_id=${grantId} AND dispatch_client_id=${clientId}))`
 /** Cheap eligibility only; the actual claim and provider authorization remain
  * authoritative. The active slot must match any existing dispatch binding. */
-export async function hasDueRealEvent(db:D1Database,now:number,reactions=false):Promise<boolean>{
+export async function hasDueRealEvent(db:D1Database,now:number,reactions=false,albums=false):Promise<boolean>{
   if(!validTime(now))return false
-  return !!await db.prepare(`SELECT 1 FROM real_messages WHERE (kind='message' OR ?=1) AND ${dueEventTiming}
+  return !!await db.prepare(`SELECT 1 FROM real_messages WHERE (kind='message' OR ?=1) AND (album=0 OR ?=1) AND ${dueEventTiming}
     AND ${dueEventState} AND EXISTS (SELECT 1 FROM real_subscription s WHERE s.slot=1 AND s.state='active' AND s.expires_at_ms>?
-    AND ${dueEventGrant("s.grant_id","s.client_id")}) LIMIT 1`).bind(Number(reactions),now,now,MAX_EVENT_ATTEMPTS,now,now,now).first()
+    AND ${dueEventGrant("s.grant_id","s.client_id")}) LIMIT 1`).bind(Number(reactions),Number(albums),now,now,MAX_EVENT_ATTEMPTS,now,now,now).first()
 }
 
 /** Atomic selection and lease acquisition. A stale event lease is recoverable
  * up to the attempt cap. Every claim returns the original request/event IDs. */
-export async function claimRealEvent(store:Store,grant:MessageGrant,now:number,reactions=false):Promise<EventClaim|null>{
+export async function claimRealEvent(store:Store,grant:MessageGrant,now:number,reactions=false,albums=false):Promise<EventClaim|null>{
   if(!validTime(now)||!validKey(store.key)||!validGrant(grant))throw Error("store")
   const token=crypto.randomUUID()
   const row=await store.db.prepare(`UPDATE real_messages SET state='event_sending',event_attempts=event_attempts+1,
     next_attempt_at_ms=NULL,lease_token=?,lease_until_ms=?,dispatch_grant_id=?,dispatch_client_id=?
-    WHERE request_id=(SELECT request_id FROM real_messages WHERE (kind='message' OR ?=1) AND ${dueEventTiming}
+    WHERE request_id=(SELECT request_id FROM real_messages WHERE (kind='message' OR ?=1) AND (album=0 OR ?=1) AND ${dueEventTiming}
     AND ${dueEventGrant("?","?")} AND ${dueEventState}
     ORDER BY COALESCE(next_attempt_at_ms,lease_until_ms),accepted_at_ms,request_id LIMIT 1)
     RETURNING kind,request_id,event_id,event_attempts,lease_token,sealed_text,sealed_route,accepted_at_ms,expires_at_ms,bot_id`)
-    .bind(token,now+CLAIM_LEASE_MS,grant.grantId,grant.clientId,Number(reactions),now,now,MAX_EVENT_ATTEMPTS,grant.grantId,grant.clientId,now,now).first<ClaimRow>()
+    .bind(token,now+CLAIM_LEASE_MS,grant.grantId,grant.clientId,Number(reactions),Number(albums),now,now,MAX_EVENT_ATTEMPTS,grant.grantId,grant.clientId,now,now).first<ClaimRow>()
   if(!row)return null
   if(row.lease_token!==token||!validUuid(row.request_id)||!validUuid(row.event_id)||!positiveId(row.event_attempts)||row.event_attempts>MAX_EVENT_ATTEMPTS)throw Error("store")
   try{
@@ -234,12 +235,14 @@ export async function activeRealClaim(db:D1Database,requestId:string,token:strin
 export type RealPhotoSnapshot={requestId:string,metadata:OwnerPhoto,sealedMedia:string,ownerId:number,botId:number,expiresAt:number}
 const pendingPhoto="kind='message' AND state IN ('queued','event_sending','awaiting_reply') AND event_attempts>0 AND sealed_media IS NOT NULL AND expires_at_ms>? AND accepted_at_ms<=?"
 /** Exact pending request and dispatched grant only. Bytes are never stored. */
-export async function readRealPhotoMetadata(store:Store,requestId:string,grant:MessageGrant,now:number):Promise<RealPhotoSnapshot|null>{
-  if(!validUuid(requestId)||!validGrant(grant)||!validTime(now)||!validKey(store.key))return null
-  const row=await store.db.prepare(`SELECT bot_id,expires_at_ms,sealed_media,sealed_route FROM real_messages WHERE request_id=? AND dispatch_grant_id=? AND dispatch_client_id=? AND ${pendingPhoto}`)
-    .bind(requestId,grant.grantId,grant.clientId,now,now).first<{bot_id:number,expires_at_ms:number,sealed_media:string,sealed_route:string}>()
+export async function readRealPhotoMetadata(store:Store,requestId:string,grant:MessageGrant,now:number,index=1,albums=false):Promise<RealPhotoSnapshot|null>{
+  if(!validUuid(requestId)||!validGrant(grant)||!validTime(now)||!validKey(store.key)||!Number.isInteger(index)||index<1||index>10)return null
+  const row=await store.db.prepare(`SELECT bot_id,album,expires_at_ms,sealed_media,sealed_route FROM real_messages WHERE request_id=? AND dispatch_grant_id=? AND dispatch_client_id=? AND ${pendingPhoto}`)
+    .bind(requestId,grant.grantId,grant.clientId,now,now).first<{bot_id:number,album:number,expires_at_ms:number,sealed_media:string,sealed_route:string}>()
   if(!row)return null
-  const metadata=JSON.parse(await open(store.key,requestId,"media",row.sealed_media)),route=JSON.parse(await open(store.key,requestId,"route",row.sealed_route))
+  const value=JSON.parse(await open(store.key,requestId,"media",row.sealed_media)),route=JSON.parse(await open(store.key,requestId,"route",row.sealed_route))
+  const metadata=row.album===1&&albums&&validAlbumPhotos(value)?value[index-1]:row.album===0&&index===1?value:null
+  if(metadata===null||metadata===undefined)return null
   if(!validOwnerPhoto(metadata)||!route||Object.keys(route).length!==2||!positiveId(route.ownerId)||!positiveId(route.messageId)||!positiveId(row.bot_id))throw Error("sealed")
   return {requestId,metadata,sealedMedia:row.sealed_media,ownerId:route.ownerId,botId:row.bot_id,expiresAt:row.expires_at_ms}
 }

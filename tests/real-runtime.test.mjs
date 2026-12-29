@@ -70,7 +70,9 @@ test("Actual Workerd private ingress, stable retry, grant-bound reverse replies 
   // waitUntil promises; no production test route or clock binding exists.
   const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
     import {createWorker} from "./src/worker.ts";
-    let clock=Date.now();const worker=createWorker(()=>clock);
+    let clock=Date.now();
+    const wait=async ms=>{const result=await fetch("https://fixture-clock.invalid/wake",{method:"POST",body:String(ms)});if(!result.ok)throw Error("fixture wake");await result.body?.cancel();clock+=ms};
+    const worker=createWorker(()=>clock,wait);
     export default {async fetch(req,env,ctx){
       const path=new URL(req.url).pathname;
       if(path==="/__fixture/advance"){clock+=Number(await req.text());return new Response(null,{status:204})}
@@ -86,15 +88,21 @@ test("Actual Workerd private ingress, stable retry, grant-bound reverse replies 
   let holdPhoto=false,photoEntered,releasePhoto
   let callbackStatus=200,telegramMode="positive"
   const notifications=[]
+  let albumWakeEntered,releaseAlbumWake
   const mf=new Miniflare({modules:true,script:bundle.outputFiles[0].text,compatibilityDate:"2026-06-01",
     compatibilityFlags:["global_fetch_strictly_public"],kvNamespaces:["OAUTH_KV"],d1Databases:["DB"],
     ratelimits:{PROBE_ADMISSION_LIMIT:{namespace_id:"1006",simple:{limit:100,period:60}}},
     bindings:{ORIGIN:origin,OWNER_KEY:owner,REDIRECT_URI:redirect,
       STORAGE_KEY:randomBytes(32).toString("base64"),CALLBACK_ORIGIN:"https://fixture.openai.com",CALLBACK_DELIVERY_ENABLED:"true",
-      REAL_STORAGE_KEY:randomBytes(32).toString("base64"),REAL_MESSAGE_ENABLED:"true",REAL_TRANSPORT_ENABLED:"true",REAL_PHOTO_ENABLED:"true",REAL_NOTIFY_ENABLED:"true",REAL_REACTION_ENABLED:"true",
+      REAL_STORAGE_KEY:randomBytes(32).toString("base64"),REAL_MESSAGE_ENABLED:"true",REAL_TRANSPORT_ENABLED:"true",REAL_PHOTO_ENABLED:"true",REAL_NOTIFY_ENABLED:"true",REAL_REACTION_ENABLED:"true",REAL_ALBUM_ENABLED:"true",
       TELEGRAM_BOT_TOKEN:botToken,TELEGRAM_OWNER_ID:String(ownerId),TELEGRAM_WEBHOOK_SECRET:secret},
     outboundService:async req=>{
       const u=new URL(req.url)
+      if(u.origin==="https://fixture-clock.invalid"){
+        assert.equal(u.pathname,"/wake");assert.equal(await req.text(),"2000")
+        albumWakeEntered();await releaseAlbumWake
+        return new Response(null,{status:204})
+      }
       if(u.origin==="https://cloudflare-dns.com"){
         const type=Number(u.searchParams.get("type"));assert.equal(u.searchParams.get("name"),"fixture.openai.com")
         return new Response(JSON.stringify({Status:0,TC:false,Question:[{name:"fixture.openai.com.",type}],
@@ -140,7 +148,7 @@ test("Actual Workerd private ingress, stable retry, grant-bound reverse replies 
     }})
   t.after(()=>mf.dispose())
   const db=await mf.getD1Database("DB")
-  for(const file of ["0001_probe.sql","0002_real_messages.sql","0003_real_subscription.sql","0004_real_message_grant.sql","0005_real_photo.sql","0006_real_notifications.sql","0007_real_reactions.sql"])
+  for(const file of ["0001_probe.sql","0002_real_messages.sql","0003_real_subscription.sql","0004_real_message_grant.sql","0005_real_photo.sql","0006_real_notifications.sql","0007_real_reactions.sql","0008_real_albums.sql"])
     await db.exec(readFileSync("migrations/"+file,"utf8").replaceAll("\n"," ").replaceAll(";",";\n").trim())
   const send=(path,init={})=>mf.dispatchFetch(origin+path,{redirect:"manual",...init})
   const json=(path,payload,headers={})=>send(path,{method:"POST",headers:{"content-type":"application/json",...headers},body:JSON.stringify(payload)})
@@ -308,6 +316,38 @@ test("Actual Workerd private ingress, stable retry, grant-bound reverse replies 
   assert.equal((await react(unrelated)).status,204);assert.equal(deliveries.length,beforeReaction+1)
   const reactionRow=await db.prepare("SELECT kind,event_confirmed,sealed_text,sealed_route FROM real_messages WHERE request_id=?").bind(reactionId).first()
   assert.deepEqual(reactionRow,{kind:"reaction",event_confirmed:1,sealed_text:null,sealed_route:null})
+  // One signed callback for two observed photos, including a captionless member.
+  const album=(update_id,message_id,caption)=>json("/telegram",{update_id,message:{chat:{type:"private",id:ownerId},from:{id:ownerId,is_bot:false},
+    message_id,media_group_id:"synthetic_album",...(caption===undefined?{}:{caption}),
+    photo:[{file_id:"fixture_file",file_unique_id:"fixture_unique",file_size:png.length,width:1,height:1}]}},{"X-Telegram-Bot-Api-Secret-Token":secret})
+  const albumStart=deliveries.length
+  const waiting=new Promise(resolve=>albumWakeEntered=resolve)
+  let resumeAlbumWake;releaseAlbumWake=new Promise(resolve=>resumeAlbumWake=resolve)
+  const firstAlbum=album(2001,501,"second ordered")
+  await Promise.race([waiting,firstAlbum.then(()=>{throw Error("Album did not reach isolated wake")})])
+  assert.equal(deliveries.length,albumStart)
+  try{
+    assert.equal((await album(2002,500)).status,204)
+    assert.equal(deliveries.length,albumStart)
+  }finally{resumeAlbumWake()}
+  assert.equal((await firstAlbum).status,204)
+  assert.equal(deliveries.length,albumStart+1)
+  const albumEvent=deliveries.at(-1),albumId=albumEvent.data.request_id
+  assert.match(albumEvent.data.text,/2 observed photo slot/)
+  assert.ok(albumEvent.data.text.indexOf("no caption")<albumEvent.data.text.indexOf("second ordered"))
+  const indexed=(index)=>call(real.access_token,"tools/call",{name:"epops_read_photo",arguments:{request_id:albumId,photo_index:index}})
+  const photoTool=(await call(real.access_token,"tools/list")).body.result.tools.find(x=>x.name==="epops_read_photo")
+  assert.deepEqual(photoTool.inputSchema.properties.photo_index,{type:"integer",minimum:1,maximum:10})
+  assert.equal((await indexed(1)).body.result.isError,false)
+  assert.equal((await indexed(2)).body.result.isError,false)
+  assert.equal((await indexed(3)).body.result.isError,true)
+  assert.equal((await indexed(0)).body.result.isError,true)
+  assert.equal((await reply(real.access_token,albumId,"both understood")).body.result.isError,false)
+  assert.equal(telegram.at(-1).reply_parameters.message_id,500)
+  assert.equal((await indexed(2)).body.result.isError,true)
+  assert.equal((await album(2001,501,"duplicate")).status,204)
+  assert.equal(deliveries.length,albumStart+1)
+  assert.ok((await db.prepare("SELECT sealed FROM real_album_members").all()).results.every(r=>r.sealed===null))
   // Revocation during download must prevent image result from leaving Worker.
   assert.equal((await photoIngress(5,55,"second synthetic photo")).status,204)
   const pendingPhoto=(await rows())[4]
@@ -347,4 +387,6 @@ test("Actual Workerd private ingress, stable retry, grant-bound reverse replies 
   assert.equal((await db.prepare("SELECT count(*) AS n FROM probes").first()).n,0)
   assert.equal((await db.prepare("SELECT count(*) AS n FROM real_notifications").first()).n,0)
   assert.equal((await db.prepare("SELECT count(*) AS n FROM real_reaction_receipts").first()).n,0)
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM real_album_groups").first()).n,0)
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM real_album_members").first()).n,0)
 })

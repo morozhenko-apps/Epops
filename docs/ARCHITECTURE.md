@@ -231,3 +231,44 @@ or delivery receipt and is never eligible for a reply claim. An update arriving
 before its positive outbound receipt is recorded has no proven correlation
 and is not attributed. No provider reaction acknowledgement is sent by this
 capability; source acceptance does not prove private-chat update delivery.
+
+### Private photo albums
+
+The separately enabled album capability also requires private photos. Telegram
+provides a media-group identity, not a final member count. Collect only
+authenticated private owner photo updates of the same bot and group. A
+domain-separated HMAC binds the group and another binds each member; no raw
+group identifier is stored. Atomically deduplicate, append and advance the
+group revision, across all continuations admitting at most ten distinct
+members. Encrypt each member's route, caption/context and bounded photo
+metadata, never media bytes. The original first-accept deadline is fixed:
+payloads expire after 24 hours; receipt correlation is purged after seven
+days from the last accepted member. No retry extends a payload lifetime.
+
+Collect until two seconds without a new member, at most eight seconds from
+first acceptance, or ten members. One bounded first-member wake checks the
+durable condition; the existing minute maintenance trigger recovers a lost
+wake. Compare revision/count before atomically sealing one ordered callback
+request and erasing member payloads. A unique late member becomes a separately
+labelled continuation, never changes an already emitted request. Do not claim
+the group is complete; order the observed members by Telegram message ID and
+anchor replies to the first in that order. The existing private signed event
+wire remains exactly `{request_id,text}`. Its bounded album envelope presents
+each caption/context as literal data and identifies inaccessible images.
+
+The existing photo tool accepts an optional one-based index (1 to 10) only
+when albums are enabled. Its old one-photo request and default first photo
+remain valid. It reads one image per call under the same exact dispatched
+grant, immutable sealed metadata and payload deadline before and after each
+provider operation. Unavailable slots are not renumbered. A catalog Refresh
+is sufficient; no new OAuth scope or pairing. The additive migration precedes
+deployment; disabled flags leave normal messages and legacy photos unchanged,
+with a bounded sweep of abandoned album state. Live acceptance must verify
+real Telegram album delivery, late members and tool metadata before advertising
+this capability.
+
+Album member text is bounded to 16 KiB, the projected album text to 160 KiB
+and its serialized text to 240 KiB (within the existing signed-event limit).
+A deterministically unreadable or wrong-owner part is retired and erased
+without a callback, retaining only bounded deduplication metadata. A
+transient storage failure is not treated as a successful close.

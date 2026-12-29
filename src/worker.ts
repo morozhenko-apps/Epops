@@ -20,6 +20,7 @@ type Env = Settings & {
   REAL_PHOTO_ENABLED?: string
   REAL_NOTIFY_ENABLED?: string
   REAL_REACTION_ENABLED?: string
+  REAL_ALBUM_ENABLED?: string
   TELEGRAM_BOT_TOKEN?: string
   TELEGRAM_OWNER_ID?: string
   TELEGRAM_WEBHOOK_SECRET?: string
@@ -145,7 +146,7 @@ function providerOptions(env:Env,clock=Date.now):OAuthProviderOptions<Env>{
     }}
   }
 }
-export function createWorker(clock=Date.now){
+export function createWorker(clock=Date.now,albumWait?:(ms:number)=>Promise<void>){
   return {
   async scheduled(_controller:ScheduledController,env:Env,ctx:ExecutionContext){
     const helpers=getOAuthApi(providerOptions(env,clock),env)
@@ -173,7 +174,7 @@ export function createWorker(clock=Date.now){
       }
       if(url.pathname==="/telegram"){
         const helpers=getOAuthApi(providerOptions(env,clock),env)
-        return telegramIngress(req,{...env,OAUTH_PROVIDER:helpers},ctx,clock)
+        return telegramIngress(req,{...env,OAUTH_PROVIDER:helpers},ctx,clock,albumWait)
       }
       const provider=new OAuthProvider<Env>(providerOptions(env,clock))
       return await provider.fetch(req,env,ctx)
