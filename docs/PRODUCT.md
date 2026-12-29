@@ -1,25 +1,37 @@
 # Product and roadmap
 
-Give a single owner a lightweight Telegram conversation with their existing Dot.
-Do not require access to unrelated chats, mailbox history, a second model or shared hosting.
+Give one owner a lightweight Telegram conversation with their existing Dot.
+Do not require unrelated chats, mailbox history, another model or shared hosting.
 Keep the service usable while the owner's computer is off.
 
-1. Prove the cloud path with a private authenticated MCP endpoint and one synthetic
-   event. Confirm the Dot can return the exact unique marker via the reply tool.
-   Record any approval prompt and elapsed time. Stop rollout if unattended replies fail.
-2. Connect Telegram ingress to durable state and route text replies to the originating
-   message. Test timeouts, retries, restarts and subscription renewal.
-3. Ship a reproducible installation guide with per-owner secrets, D1 migrations,
-   account pairing, a connection test, revocation and uninstall. Verify on a fresh account.
-4. Provide separate, default-OFF single-photo retrieval and personal outbound
-   notifications. Verify the image is actually usable by the Dot and the
-   notification reached the private owner chat.
-5. Evaluate albums, voice, documents, video and additional clients separately.
+## Current scope
 
-The personal live text round trip and the single-photo and notification
-round trips are verified on one deployment. Fresh independent installation,
-subscription renewal and full live recovery acceptance remain separate gates.
-The project is pre-alpha, with no central hosted instance or shared account.
+The self-hosted pre-alpha supports private text and replies, optional single
+photos with captions, and personal outbound notifications. These initial
+round trips are verified on one deployment. There is no central hosted
+instance or shared account. Each owner provides the required accounts and
+deployment; see [personal setup](PERSONAL_SETUP.md).
 
-Slack, email fallback, group access, automatic approvals, shared tenancy and analytics
-are outside the initial release. Report provider limits without promising unlimited use.
+## Remaining acceptance
+
+- Independent fresh-account setup, exact grant and subscription renewal.
+- Restart, timeouts, retries, revocation, retention and retirement.
+- Account-specific provider limits and tool/event availability.
+
+## Candidates for future work
+
+These are proposals, not release commitments or implemented capabilities.
+
+- Improve owner-only status, reactions, long responses and safe diagnostics.
+  No public diagnostics, message content or sensitive identifiers.
+- Guided independent setup and verified install, update, uninstall and recovery.
+- Documents in both directions and media albums, only after reviewing
+  supported transport, limits and privacy. Evaluate video and other clients
+  separately.
+- Voice and reply context, subject to platform permission and support.
+- Pending task management, interactive actions and notification grouping,
+  subject to their own authorization and lifecycle review.
+
+Multi-user or group access, a hosted service, another AI model or server,
+automatic approvals, shared tenancy, analytics and alternate messaging
+channels require a separate scope decision. Do not promise unlimited use.

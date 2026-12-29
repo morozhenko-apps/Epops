@@ -1,7 +1,7 @@
 # Offline event probe
 
 Intent: exercise the [OpenAI event contract](https://developers.openai.com/plugins/build/mcp-events)
-before committing to a Worker transport. Run `node --test tests/probe.test.mjs`.
+in isolation from the Worker transport. Run `node --test tests/probe.test.mjs`.
 The receiver is an injected simulator on a reserved .invalid hostname. No network,
 credentials, external identities or persistent state are involved. Roll back by
 reverting the probe files. There is no migration.
@@ -14,10 +14,7 @@ Restarting drops all state. Never mount this harness as a public endpoint.
 
 ## Live gate
 
-Before using a real Dot, implement OAuth, authenticated MCP HTTP framing, encrypted
-persistent subscriptions with rotation, bounded retries and connection-time outbound
-address enforcement. Do not remove the fixture URL check to enable live delivery.
-Confirm the plugin lists epops.message.received, subscribe the Dot and ask it to echo
-the synthetic marker through epops_reply using the original request_id. Record
-receipt and reply separately, including approval prompts and latency. Unsubscribe
-and verify no further delivery. Use no real Telegram data during this gate.
+Use the separately authenticated [Worker probe](WORKER.md) for a live test.
+Do not mount the offline harness or weaken its fixture URL check. Confirm a
+signed synthetic event and correlated reply separately, then unsubscribe.
+Use no real Telegram data and retain only sanitized acceptance results.
