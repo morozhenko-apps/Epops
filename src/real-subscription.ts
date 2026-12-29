@@ -1,3 +1,4 @@
+import {EPOPS_VERSION} from "./version.ts"
 import {realFeatureEnabled,type RealFeatureSettings} from "./real-features.ts"
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider"
 import {activeMessageGrant,type MessageGrant} from "./message-scope.ts"
@@ -56,7 +57,7 @@ export async function realRpc(env:RealSubscriptionSettings,grant:MessageGrant,me
   if(!realFeatureEnabled(env,"message"))throw Error("invalid")
   switch(method){
     case "initialize":return {protocolVersion:["2025-03-26","2025-06-18","2025-11-25"].includes(p.protocolVersion)?p.protocolVersion:"2025-11-25",
-      capabilities:{events:{},tools:{}},serverInfo:{name:"epops",version:"0.1.0"}}
+      capabilities:{events:{},tools:{}},serverInfo:{name:"epops",version:EPOPS_VERSION}}
     case "ping":return {}
     case "events/list":return {events:[catalog]}
     case "tools/list":return {tools:[{name:replyName,description:"Reply to a pending private owner message.",inputSchema:fields},

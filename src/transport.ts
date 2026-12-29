@@ -1,3 +1,4 @@
+import {EPOPS_VERSION} from "./version.ts"
 import { catalog, fields, eventName, replyName, signingKey, signedDelivery } from "./events.ts"
 import { boundedBody, CHALLENGE_LIMIT } from "./bounded-body.ts"
 import { assertPublicCallbackDns } from "./public-callback-dns.ts"
@@ -48,7 +49,7 @@ const versions = ["2025-03-26","2025-06-18","2025-11-25"]
 export async function rpc(env:Settings,method:string,p:any) {
   switch(method) {
     case "initialize": return {protocolVersion:versions.includes(p.protocolVersion)?p.protocolVersion:versions.at(-1),
-      capabilities:{events:{},tools:{}},serverInfo:{name:"epops",version:"0.1.0"}}
+      capabilities:{events:{},tools:{}},serverInfo:{name:"epops",version:EPOPS_VERSION}}
     case "ping": return {}
     case "events/list": return {events:[catalog]}
     case "tools/list": return {tools:[{name:replyName,description:"Echo a pending synthetic probe marker.",inputSchema:fields}]}
