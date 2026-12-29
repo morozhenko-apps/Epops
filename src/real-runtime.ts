@@ -1,4 +1,5 @@
 import {inspectTelegram} from "./ingress.ts"
+import {validIncomingText} from "./reply-context.ts"
 import {fetchPrivatePhoto} from "./real-photo.ts"
 import {NOTIFY_TOOL,notificationId} from "./notification-contract.ts"
 import {activeNotification,claimNotification,finishNotification,notificationTag,sweepNotifications,type NotificationOutcome} from "./real-notification-store.ts"
@@ -23,9 +24,9 @@ function configured(env:RealRuntimeSettings):TelegramConfig|null{
 export async function telegramIngress(req:Request,env:RealRuntimeSettings,ctx:ExecutionContext,now=Date.now):Promise<Response>{
   const config=configured(env)
   if(!config)return fail(503)
-  const result=await inspectTelegram(req,config.ownerId,config.webhookSecret,env.REAL_PHOTO_ENABLED==="true")
+  const result=await inspectTelegram(req,config.ownerId,config.webhookSecret,env.REAL_PHOTO_ENABLED==="true",config.botId)
   if("status" in result)return fail(result.status)
-  if(!validReplyText(result.message.text))return fail(400)
+  if(!validIncomingText(result.message.text))return fail(400)
   try{
     const key=await realStorageKey(env)
     const accepted=await enqueueRealMessage({db:env.DB,key},{botId:config.botId,ownerId:config.ownerId,message:result.message},now())

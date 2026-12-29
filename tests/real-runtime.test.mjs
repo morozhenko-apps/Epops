@@ -258,10 +258,17 @@ test("Actual Workerd private ingress, stable retry, grant-bound reverse replies 
   assert.equal((await reply(real.access_token,first.request_id,"do not resend")).body.result.isError,true);assert.equal(telegram.length,2)
   const done=await rows();assert.deepEqual(done.map(r=>r.state),["unknown","replied"])
   for(const r of done){assert.equal(r.sealed_text,null);assert.equal(r.sealed_route,null);assert.equal(r.dispatch_grant_id,null)}
-  assert.equal((await ingress(3,33,"third synthetic")).status,204)
+  const currentText="synthetic follow-up",previousText="prior synthetic bot text"
+  const nested={chat:{type:"private",id:ownerId},from:{id:12345,is_bot:true},message_id:99,text:previousText}
+  const contextPayload={update_id:3,message:{chat:{type:"private",id:ownerId},from:{id:ownerId,is_bot:false},message_id:33,text:currentText,reply_to_message:nested}}
+  assert.equal((await json("/telegram",contextPayload,{"X-Telegram-Bot-Api-Secret-Token":secret})).status,204)
+  const contextEvent=deliveries.at(-1),contextRow=(await rows())[2];assert.deepEqual(Object.keys(contextEvent.data).sort(),["request_id","text"])
+  assert.equal(contextEvent.data.request_id,contextRow.request_id);assert.ok(contextEvent.data.text.includes(`Current owner message (JSON string): ${JSON.stringify(currentText)}`));assert.ok(contextEvent.data.text.includes(`Quoted bot message (JSON string): ${JSON.stringify(previousText)}`))
+  assert.ok(!contextRow.sealed_text.includes(previousText));const beforeContextReplay=deliveries.length
+  assert.equal((await json("/telegram",contextPayload,{"X-Telegram-Bot-Api-Secret-Token":secret})).status,204);assert.equal(deliveries.length,beforeContextReplay)
   telegramMode="failed";const third=(await rows())[2]
   assert.equal((await reply(real.access_token,third.request_id,"third reply")).body.result.isError,true)
-  assert.equal((await rows())[2].state,"failed");assert.equal(telegram.length,3)
+  assert.equal((await rows())[2].state,"failed");assert.equal(telegram.length,3);assert.equal(telegram.at(-1).reply_parameters.message_id,33)
   // Photo uses the existing real event schema and an opaque request handle.
   assert.equal((await photoIngress(4,44,"synthetic photo caption")).status,204)
   const photo=(await rows())[3],event=deliveries.at(-1)
