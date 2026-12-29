@@ -1,5 +1,7 @@
 import type { OwnerMessage } from "./ingress.ts"
 import {validOwnerPhoto,type OwnerPhoto} from "./photo-contract.ts"
+import {reactionText,type OwnerReaction} from "./reaction-contract.ts"
+import {receiptInsert,type ReceiptInput} from "./real-reaction-receipt.ts"
 import type { MessageGrant } from "./message-scope.ts"
 
 export const PAYLOAD_LIFETIME_MS=24*60*60*1000
@@ -12,7 +14,7 @@ type Incoming={botId:number,ownerId:number,message:OwnerMessage}
 type EventClaim={requestId:string,eventId:string,token:string,attempt:number,text:string,acceptedAt:number,expiresAt:number,botId:number,ownerId:number}
 type ReplyClaim={requestId:string,token:string,ownerId:number,messageId:number,botId:number,expiresAt:number}
 type EnqueueResult={status:"accepted",requestId:string,eventId:string}|{status:"duplicate"}|{status:"unconfirmed"}
-type ClaimRow={request_id:string,event_id:string,event_attempts:number,lease_token:string,sealed_text:string,sealed_route:string,accepted_at_ms:number,expires_at_ms:number,bot_id:number}
+type ClaimRow={kind:"message"|"reaction",request_id:string,event_id:string,event_attempts:number,lease_token:string,sealed_text:string,sealed_route:string,accepted_at_ms:number,expires_at_ms:number,bot_id:number}
 type ReplyRow={request_id:string,lease_token:string,sealed_route:string,expires_at_ms:number,bot_id:number}
 type Outcome="success"|"retryable"|"failed"
 type ReplyOutcome="replied"|"failed"|"unknown"
@@ -69,36 +71,69 @@ export async function enqueueRealMessage(store:Store,input:Incoming,now:number):
   }catch{return {status:"unconfirmed"}}
 }
 
+/** Correlation is a historical receipt, not permission to reply. Atomic queue
+ * admission and monotone receipt advance share the same write transaction. */
+export async function enqueueRealReaction(store:Store,input:{botId:number,ownerId:number,reaction:OwnerReaction,tag:string,grant:MessageGrant},now:number):Promise<EnqueueResult>{
+  try{
+    const {reaction:r,tag,grant}=input
+    if(!validTime(now)||!validKey(store.key)||!positiveId(input.botId)||!positiveId(input.ownerId)||!validGrant(grant)||
+      !/^[a-f0-9]{64}$/.test(tag)||!safeId(r.updateId)||!positiveId(r.date)||r.date>Math.floor(now/1000))return {status:"unconfirmed"}
+    const previous=await store.db.prepare(`SELECT intent_id,intent_kind FROM real_reaction_receipts WHERE target_tag=?
+      AND grant_id=? AND client_id=? AND purge_at_ms>? AND accepted_at_ms<?`).bind(tag,grant.grantId,grant.clientId,now,(r.date+1)*1000)
+      .first<{intent_id:string,intent_kind:"reply"|"notification"}>()
+    if(!previous)return {status:"duplicate"}
+    if(!validUuid(previous.intent_id)||!["reply","notification"].includes(previous.intent_kind))return {status:"unconfirmed"}
+    const requestId=crypto.randomUUID(),eventId=crypto.randomUUID()
+    const text=await seal(store.key,requestId,"text",reactionText(r,previous.intent_kind,previous.intent_id))
+    const route=await seal(store.key,requestId,"route",JSON.stringify({ownerId:input.ownerId}))
+    const [insert,update]=await store.db.batch([
+      store.db.prepare(`INSERT INTO real_messages
+        (request_id,event_id,bot_id,update_id,accepted_at_ms,expires_at_ms,purge_at_ms,state,next_attempt_at_ms,sealed_text,sealed_route,dispatch_grant_id,dispatch_client_id,kind)
+        SELECT ?,?,?,?,?,?,?,'queued',?,?,?,?,?,'reaction' FROM real_reaction_receipts
+        WHERE target_tag=? AND grant_id=? AND client_id=? AND intent_id=? AND intent_kind=? AND purge_at_ms>? AND accepted_at_ms<?
+        AND (last_date<? OR (last_date=? AND last_update_id<?)) ON CONFLICT(bot_id,update_id) DO NOTHING`)
+        .bind(requestId,eventId,input.botId,r.updateId,now,now+PAYLOAD_LIFETIME_MS,now+DEDUP_LIFETIME_MS,now,text,route,grant.grantId,grant.clientId,
+          tag,grant.grantId,grant.clientId,previous.intent_id,previous.intent_kind,now,(r.date+1)*1000,r.date,r.date,r.updateId),
+      store.db.prepare(`UPDATE real_reaction_receipts SET last_date=?,last_update_id=? WHERE target_tag=?
+        AND EXISTS(SELECT 1 FROM real_messages WHERE request_id=? AND kind='reaction')`).bind(r.date,r.updateId,tag,requestId)
+    ])
+    const a=changes(insert),b=changes(update)
+    if(a!==b)return {status:"unconfirmed"}
+    return a===1?{status:"accepted",requestId,eventId}:{status:"duplicate"}
+  }catch{return {status:"unconfirmed"}}
+}
+
 const dueEventTiming="expires_at_ms>? AND accepted_at_ms<=? AND event_attempts<?"
 const dueEventState="((state='queued' AND next_attempt_at_ms<=?) OR (state='event_sending' AND lease_until_ms<=?))"
 const dueEventGrant=(grantId:string,clientId:string)=>`((event_attempts=0 AND dispatch_grant_id IS NULL AND dispatch_client_id IS NULL) OR (dispatch_grant_id=${grantId} AND dispatch_client_id=${clientId}))`
 /** Cheap eligibility only; the actual claim and provider authorization remain
  * authoritative. The active slot must match any existing dispatch binding. */
-export async function hasDueRealEvent(db:D1Database,now:number):Promise<boolean>{
+export async function hasDueRealEvent(db:D1Database,now:number,reactions=false):Promise<boolean>{
   if(!validTime(now))return false
-  return !!await db.prepare(`SELECT 1 FROM real_messages WHERE ${dueEventTiming}
+  return !!await db.prepare(`SELECT 1 FROM real_messages WHERE (kind='message' OR ?=1) AND ${dueEventTiming}
     AND ${dueEventState} AND EXISTS (SELECT 1 FROM real_subscription s WHERE s.slot=1 AND s.state='active' AND s.expires_at_ms>?
-    AND ${dueEventGrant("s.grant_id","s.client_id")}) LIMIT 1`).bind(now,now,MAX_EVENT_ATTEMPTS,now,now,now).first()
+    AND ${dueEventGrant("s.grant_id","s.client_id")}) LIMIT 1`).bind(Number(reactions),now,now,MAX_EVENT_ATTEMPTS,now,now,now).first()
 }
 
 /** Atomic selection and lease acquisition. A stale event lease is recoverable
  * up to the attempt cap. Every claim returns the original request/event IDs. */
-export async function claimRealEvent(store:Store,grant:MessageGrant,now:number):Promise<EventClaim|null>{
+export async function claimRealEvent(store:Store,grant:MessageGrant,now:number,reactions=false):Promise<EventClaim|null>{
   if(!validTime(now)||!validKey(store.key)||!validGrant(grant))throw Error("store")
   const token=crypto.randomUUID()
   const row=await store.db.prepare(`UPDATE real_messages SET state='event_sending',event_attempts=event_attempts+1,
     next_attempt_at_ms=NULL,lease_token=?,lease_until_ms=?,dispatch_grant_id=?,dispatch_client_id=?
-    WHERE request_id=(SELECT request_id FROM real_messages WHERE ${dueEventTiming}
+    WHERE request_id=(SELECT request_id FROM real_messages WHERE (kind='message' OR ?=1) AND ${dueEventTiming}
     AND ${dueEventGrant("?","?")} AND ${dueEventState}
     ORDER BY COALESCE(next_attempt_at_ms,lease_until_ms),accepted_at_ms,request_id LIMIT 1)
-    RETURNING request_id,event_id,event_attempts,lease_token,sealed_text,sealed_route,accepted_at_ms,expires_at_ms,bot_id`)
-    .bind(token,now+CLAIM_LEASE_MS,grant.grantId,grant.clientId,now,now,MAX_EVENT_ATTEMPTS,grant.grantId,grant.clientId,now,now).first<ClaimRow>()
+    RETURNING kind,request_id,event_id,event_attempts,lease_token,sealed_text,sealed_route,accepted_at_ms,expires_at_ms,bot_id`)
+    .bind(token,now+CLAIM_LEASE_MS,grant.grantId,grant.clientId,Number(reactions),now,now,MAX_EVENT_ATTEMPTS,grant.grantId,grant.clientId,now,now).first<ClaimRow>()
   if(!row)return null
   if(row.lease_token!==token||!validUuid(row.request_id)||!validUuid(row.event_id)||!positiveId(row.event_attempts)||row.event_attempts>MAX_EVENT_ATTEMPTS)throw Error("store")
   try{
     const text=await open(store.key,row.request_id,"text",row.sealed_text)
     const route=JSON.parse(await open(store.key,row.request_id,"route",row.sealed_route))
-    if(!validText(text)||!route||Object.keys(route).length!==2||!positiveId(route.ownerId)||!positiveId(route.messageId))throw Error("sealed")
+    if(!validText(text)||!route||!positiveId(route.ownerId)||
+      !(row.kind==="message"&&Object.keys(route).length===2&&positiveId(route.messageId)||row.kind==="reaction"&&Object.keys(route).length===1))throw Error("sealed")
     return {requestId:row.request_id,eventId:row.event_id,token,attempt:row.event_attempts,text,acceptedAt:row.accepted_at_ms,expiresAt:row.expires_at_ms,botId:row.bot_id,ownerId:route.ownerId}
   }catch{
     await finishRealEvent(store.db,row.request_id,token,"failed",now)
@@ -110,12 +145,18 @@ export async function claimRealEvent(store:Store,grant:MessageGrant,now:number):
 export async function finishRealEvent(db:D1Database,requestId:string,token:string,outcome:Outcome,now:number):Promise<boolean>{
   if(!validTime(now)||!validUuid(requestId)||!validUuid(token)||!["success","retryable","failed"].includes(outcome))throw Error("store")
   let result:D1Result<unknown>
-  if(outcome==="success")result=await db.prepare(`UPDATE real_messages SET state='awaiting_reply',event_confirmed=1,lease_token=NULL,lease_until_ms=NULL
+  if(outcome==="success")result=await db.prepare(`UPDATE real_messages SET state=CASE WHEN kind='reaction' THEN 'replied' ELSE 'awaiting_reply' END,event_confirmed=1,lease_token=NULL,lease_until_ms=NULL,
+    sealed_text=CASE WHEN kind='reaction' THEN NULL ELSE sealed_text END,sealed_route=CASE WHEN kind='reaction' THEN NULL ELSE sealed_route END,
+    dispatch_grant_id=CASE WHEN kind='reaction' THEN NULL ELSE dispatch_grant_id END,dispatch_client_id=CASE WHEN kind='reaction' THEN NULL ELSE dispatch_client_id END
     WHERE request_id=? AND state='event_sending' AND lease_token=? AND expires_at_ms>?`).bind(requestId,token,now).run()
   else if(outcome==="failed")result=await db.prepare(`UPDATE real_messages SET state='failed',lease_token=NULL,lease_until_ms=NULL,sealed_text=NULL,sealed_route=NULL,sealed_media=NULL,dispatch_grant_id=NULL,dispatch_client_id=NULL
     WHERE request_id=? AND state='event_sending' AND lease_token=?`).bind(requestId,token).run()
   else result=await db.prepare(`UPDATE real_messages SET
-    state=CASE WHEN event_attempts>=? THEN 'awaiting_reply' ELSE 'queued' END,
+    state=CASE WHEN event_attempts>=? THEN CASE WHEN kind='reaction' THEN 'failed' ELSE 'awaiting_reply' END ELSE 'queued' END,
+    sealed_text=CASE WHEN kind='reaction' AND event_attempts>=5 THEN NULL ELSE sealed_text END,
+    sealed_route=CASE WHEN kind='reaction' AND event_attempts>=5 THEN NULL ELSE sealed_route END,
+    dispatch_grant_id=CASE WHEN kind='reaction' AND event_attempts>=5 THEN NULL ELSE dispatch_grant_id END,
+    dispatch_client_id=CASE WHEN kind='reaction' AND event_attempts>=5 THEN NULL ELSE dispatch_client_id END,
     next_attempt_at_ms=CASE WHEN event_attempts>=? THEN NULL ELSE MIN(expires_at_ms,? + (? << (event_attempts-1))) END,
     lease_token=NULL,lease_until_ms=NULL WHERE request_id=? AND state='event_sending' AND lease_token=? AND expires_at_ms>?`)
     .bind(MAX_EVENT_ATTEMPTS,MAX_EVENT_ATTEMPTS,now,CLAIM_LEASE_MS,requestId,token,now).run()
@@ -130,7 +171,7 @@ export async function claimRealReply(store:Store,requestId:string,grant:MessageG
   const token=crypto.randomUUID()
   const row=await store.db.prepare(`UPDATE real_messages SET state='telegram_sending',next_attempt_at_ms=NULL,
     lease_token=?,lease_until_ms=?,sealed_text=NULL,sealed_media=NULL
-    WHERE request_id=? AND expires_at_ms>? AND accepted_at_ms<=? AND event_attempts>0 AND dispatch_grant_id=? AND dispatch_client_id=? AND state IN ('queued','event_sending','awaiting_reply')
+    WHERE request_id=? AND kind='message' AND expires_at_ms>? AND accepted_at_ms<=? AND event_attempts>0 AND dispatch_grant_id=? AND dispatch_client_id=? AND state IN ('queued','event_sending','awaiting_reply')
     RETURNING request_id,lease_token,sealed_route,expires_at_ms,bot_id`).bind(token,now+CLAIM_LEASE_MS,requestId,now,now,grant.grantId,grant.clientId).first<ReplyRow>()
   if(!row)return null
   if(row.request_id!==requestId||row.lease_token!==token)throw Error("store")
@@ -146,12 +187,20 @@ export async function claimRealReply(store:Store,requestId:string,grant:MessageG
 
 /** Never reclaim a Telegram send. A matching receipt after either deadline
  * is terminal unknown independent of sweep order; no payload is retained. */
-export async function finishRealReply(db:D1Database,requestId:string,token:string,outcome:ReplyOutcome,now:number):Promise<boolean>{
+export async function finishRealReply(db:D1Database,requestId:string,token:string,outcome:ReplyOutcome,now:number,receipt?:ReceiptInput):Promise<boolean>{
   if(!validTime(now)||!validUuid(requestId)||!validUuid(token)||!["replied","failed","unknown"].includes(outcome))throw Error("store")
-  const row=await db.prepare(`UPDATE real_messages SET state=CASE WHEN lease_until_ms>? AND expires_at_ms>? THEN ? ELSE 'unknown' END,
+  const guarded=receipt&&outcome==="replied"
+  const finishGuard=guarded?` AND (lease_until_ms<=? OR expires_at_ms<=? OR EXISTS(SELECT 1 FROM real_reaction_receipts
+    WHERE target_tag=? AND intent_id=real_messages.request_id AND intent_kind='reply' AND grant_id=real_messages.dispatch_grant_id
+    AND client_id=real_messages.dispatch_client_id AND accepted_at_ms=?))`:""
+  const statement=db.prepare(`UPDATE real_messages SET state=CASE WHEN lease_until_ms>? AND expires_at_ms>? THEN ? ELSE 'unknown' END,
     lease_token=NULL,lease_until_ms=NULL,sealed_text=NULL,sealed_route=NULL,sealed_media=NULL,dispatch_grant_id=NULL,dispatch_client_id=NULL
-    WHERE request_id=? AND state='telegram_sending' AND lease_token=? RETURNING state`).bind(now,now,outcome,requestId,token).first<{state:string}>()
-  return row?.state===outcome
+    WHERE request_id=? AND state='telegram_sending' AND lease_token=?${finishGuard} RETURNING state`).bind(now,now,outcome,requestId,token,...(guarded?[now,now,receipt.tag,now]:[]))
+  if(receipt&&outcome==="replied"){
+    const [insert,finish]=await db.batch<{state:string}>([receiptInsert(db,"reply",requestId,token,receipt,now),statement])
+    return changes(insert)===1&&changes(finish)===1&&finish.results[0]?.state===outcome
+  }
+  return (await statement.first<{state:string}>())?.state===outcome
 }
 
 /** Bounded maintenance. Logical claim deadlines apply even if this sweep is delayed. */
@@ -162,7 +211,9 @@ export async function sweepRealMessages(db:D1Database,now:number,limit=SWEEP_LIM
       next_attempt_at_ms=NULL,lease_token=NULL,lease_until_ms=NULL,sealed_text=NULL,sealed_route=NULL,sealed_media=NULL,dispatch_grant_id=NULL,dispatch_client_id=NULL
       WHERE request_id IN (SELECT request_id FROM real_messages WHERE state IN ('queued','event_sending','awaiting_reply','telegram_sending')
       AND (expires_at_ms<=? OR (state='telegram_sending' AND lease_until_ms<=?)) ORDER BY expires_at_ms LIMIT ?)`).bind(now,now,limit),
-    db.prepare(`UPDATE real_messages SET state='awaiting_reply',lease_token=NULL,lease_until_ms=NULL WHERE request_id IN
+    db.prepare(`UPDATE real_messages SET state=CASE WHEN kind='reaction' THEN 'failed' ELSE 'awaiting_reply' END,lease_token=NULL,lease_until_ms=NULL,
+      sealed_text=CASE WHEN kind='reaction' THEN NULL ELSE sealed_text END,sealed_route=CASE WHEN kind='reaction' THEN NULL ELSE sealed_route END,
+      dispatch_grant_id=CASE WHEN kind='reaction' THEN NULL ELSE dispatch_grant_id END,dispatch_client_id=CASE WHEN kind='reaction' THEN NULL ELSE dispatch_client_id END WHERE request_id IN
       (SELECT request_id FROM real_messages WHERE state='event_sending' AND event_attempts>=? AND lease_until_ms<=? AND expires_at_ms>?
       ORDER BY lease_until_ms LIMIT ?)`).bind(MAX_EVENT_ATTEMPTS,now,now,limit),
     db.prepare(`DELETE FROM real_messages WHERE request_id IN
@@ -181,7 +232,7 @@ export async function activeRealClaim(db:D1Database,requestId:string,token:strin
 }
 
 export type RealPhotoSnapshot={requestId:string,metadata:OwnerPhoto,sealedMedia:string,ownerId:number,botId:number,expiresAt:number}
-const pendingPhoto="state IN ('queued','event_sending','awaiting_reply') AND event_attempts>0 AND sealed_media IS NOT NULL AND expires_at_ms>? AND accepted_at_ms<=?"
+const pendingPhoto="kind='message' AND state IN ('queued','event_sending','awaiting_reply') AND event_attempts>0 AND sealed_media IS NOT NULL AND expires_at_ms>? AND accepted_at_ms<=?"
 /** Exact pending request and dispatched grant only. Bytes are never stored. */
 export async function readRealPhotoMetadata(store:Store,requestId:string,grant:MessageGrant,now:number):Promise<RealPhotoSnapshot|null>{
   if(!validUuid(requestId)||!validGrant(grant)||!validTime(now)||!validKey(store.key))return null

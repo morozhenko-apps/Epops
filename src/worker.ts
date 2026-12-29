@@ -19,6 +19,7 @@ type Env = Settings & {
   REAL_TRANSPORT_ENABLED?: string
   REAL_PHOTO_ENABLED?: string
   REAL_NOTIFY_ENABLED?: string
+  REAL_REACTION_ENABLED?: string
   TELEGRAM_BOT_TOKEN?: string
   TELEGRAM_OWNER_ID?: string
   TELEGRAM_WEBHOOK_SECRET?: string

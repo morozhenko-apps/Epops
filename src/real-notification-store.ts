@@ -1,3 +1,4 @@
+import {receiptInsert,type ReceiptInput} from "./real-reaction-receipt.ts"
 import {notificationId} from "./notification-contract.ts"
 import type {MessageGrant} from "./message-scope.ts"
 import {realStorageKey,type RealSubscriptionSettings} from "./real-subscription.ts"
@@ -34,8 +35,13 @@ export async function claimNotification(db:D1Database,id:string,tag:string,now:n
 export async function activeNotification(db:D1Database,id:string,token:string,now:number){
   return !!await db.prepare("SELECT 1 FROM real_notifications WHERE notification_id=? AND state='sending' AND claim_token=? AND claim_until_ms>?").bind(id,token,now).first()
 }
-export async function finishNotification(db:D1Database,id:string,token:string,state:NotificationOutcome,now:number){
-  return checked(await db.prepare("UPDATE real_notifications SET state=?,claim_token=NULL,claim_until_ms=NULL WHERE notification_id=? AND state='sending' AND claim_token=? AND claim_until_ms>?").bind(state,id,token,now).run())
+export async function finishNotification(db:D1Database,id:string,token:string,state:NotificationOutcome,now:number,receipt?:ReceiptInput){
+  const statement=db.prepare("UPDATE real_notifications SET state=?,claim_token=NULL,claim_until_ms=NULL WHERE notification_id=? AND state='sending' AND claim_token=? AND claim_until_ms>?").bind(state,id,token,now)
+  if(receipt&&state==="sent"){
+    const [insert,finish]=await db.batch([receiptInsert(db,"notification",id,token,receipt,now),statement])
+    return checked(insert)&&checked(finish)
+  }
+  return checked(await statement.run())
 }
 export async function sweepNotifications(db:D1Database,now:number){
   await db.batch([
