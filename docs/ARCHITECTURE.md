@@ -224,3 +224,10 @@ expiry, retry limits and cleanup remain enforced. The additive migration
 must precede activation; retain disabled flags or revert the Worker to roll
 back without deleting data. Telegram private reaction support must be
 verified in the actual deployment before advertising it.
+
+The reaction kind reuses the queue's terminal-consumed state `replied` only
+after callback success, with `event_confirmed=1`; this is not a Telegram reply
+or delivery receipt and is never eligible for a reply claim. An update arriving
+before its positive outbound receipt is recorded has no proven correlation
+and is not attributed. No provider reaction acknowledgement is sent by this
+capability; source acceptance does not prove private-chat update delivery.
