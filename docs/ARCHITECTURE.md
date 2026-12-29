@@ -197,3 +197,30 @@ for delivery. Only a positive bounded Telegram private-chat/message receipt
 confirms sent; explicit rejection is failed and ambiguous outcomes are
 unknown. Do not retry unknown or failed sends with another UUID. No caller
 can route a message to another recipient. No new storage or service is required.
+
+### Private reaction information
+
+The separately enabled `REAL_REACTION_ENABLED` capability records a positive
+outbound private-chat reply or notification receipt atomically with the
+one-shot terminal outcome. Only an opaque intent UUID, exact grant/client,
+domain-separated HKDF/HMAC correlation of bot, owner and Telegram message,
+and ordering/expiry metadata survive for seven days. No raw target message ID,
+outgoing content or provider response is retained. Failed or unknown sends
+cannot establish correlation. The existing message and notification semantics
+are unchanged when disabled.
+
+The authenticated private owner reaction update can correlate only to one
+unexpired confirmed outbound receipt. Unsupported reaction forms, other
+actors, unknown targets, duplicate and older updates are ignored. A supported
+nonempty standard emoji change is recorded at most once in the existing
+signed callback queue under an explicit nonreplyable kind, prebound to the
+receipt's grant/client. Removal is an informational change as well. Text
+describes the observed change, not the current state or task completion.
+The generated bridge label prohibits reply and authorization; no quotation,
+raw target ID or outgoing content accompanies it. The event schema remains
+exactly `{request_id,text}`. Photo/reply claims exclude the reaction kind;
+callback success or exhaustion clears its encrypted payload. Revocation,
+expiry, retry limits and cleanup remain enforced. The additive migration
+must precede activation; retain disabled flags or revert the Worker to roll
+back without deleting data. Telegram private reaction support must be
+verified in the actual deployment before advertising it.
