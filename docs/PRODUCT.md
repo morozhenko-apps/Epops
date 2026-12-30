@@ -6,13 +6,16 @@ Keep the service usable while the owner's computer is off.
 
 ## Current scope
 
-The 0.2.0 self-hosted pre-alpha supports private text and replies with
+The 0.3.0 self-hosted pre-alpha source supports private text and replies with
 bounded same-chat context, single photos, bounded multi-photo albums,
-informational owner reactions and personal outbound notifications. The
-private paths are verified on one personal deployment; real reaction
-receipt still depends on the provider and deployment. The real suite
-uses one explicit enable switch, with compatible legacy configuration. There is no central hosted
-instance or shared account. Each owner provides the required accounts and
+informational owner reactions, personal outbound notifications, protected inbound
+documents up to 1 MiB and optional single-message Markdown. New document and
+Markdown paths have isolated source acceptance; live Telegram and Dot host
+handling still require verification. Existing text, photo, album and
+notification paths are verified on one personal deployment; reaction receipt
+still depends on the provider. The real suite uses one explicit enable switch,
+with compatible legacy configuration. There is no central hosted instance or
+shared account. Each owner provides the required accounts and
 deployment; see [personal setup](PERSONAL_SETUP.md).
 
 ## Remaining acceptance
