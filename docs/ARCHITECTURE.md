@@ -118,8 +118,8 @@ claim that the target Dot host displays or reasons over the image. A separate
 approved live synthetic-photo acceptance must prove that for each deployment;
 one personal deployment has passed. Preserve text
 fallback and clearly disclose unavailable media. Photo albums use the
-bounded contract below; voice, documents, video and other attachments
-remain separate future work.
+bounded contract below; voice, video and other attachments
+remain separate future work. Private documents use the bounded contract below.
 
 The exact HTTPS `/telegram` webhook authenticates its dedicated secret before
 reading the body. Ordinary private text and bounded media/reaction capabilities; topic/ephemeral
@@ -153,8 +153,14 @@ owner text and outgoing reply retain the existing 4,096-code-point limit.
 The existing encrypted payload lifetime, access checks, deduplication and
 one-shot reply target remain unchanged. No new history store or tool scope.
 
-Telegram replies use only fixed Bot API `sendMessage`, exact plain text and
+Telegram replies use only fixed Bot API `sendMessage`, exact plain text by default and
 `reply_parameters` referring to the original message with no send-without-reply.
+The optional real-tool Markdown format renders a bounded subset into Telegram
+plain text plus nonoverlapping UTF-16-offset entities. Unsupported syntax stays
+literal; no raw parse mode, HTML, link entities or second send on failure.
+Keep one message per existing durable claim, at most 4,096 rendered code points.
+Validate before claiming, keep prior plain notification idempotency tags unchanged,
+and bind formatted intent to its format. Legacy settings retain plain behavior.
 Validate a nonempty bounded text before claiming. Require a bounded, timed,
 non-redirected response with a positive matching chat/message/reply receipt.
 A valid explicit 4xx rejection is terminal failed; timeout, unreadable/ambiguous
@@ -280,6 +286,29 @@ A deterministically unreadable or wrong-owner part is retired and erased
 without a callback, retaining only bounded deduplication metadata. A
 transient storage failure is not treated as a successful close.
 
+
+### Private owner documents
+
+Unified real transport admits one authenticated owner document with known size
+from 1 byte to 1 MiB, a bounded safe filename and MIME declaration (unknown
+metadata has explicit defaults), plus the existing bounded caption. Document
+albums and unsupported metadata produce a labeled fallback, not an attachment
+claim. Seal only Telegram file identity, size and original validated metadata
+in the existing `sealed_media` column with distinct `document` AEAD purpose;
+photo/album readers cannot decrypt it. No schema, storage, key or scope change.
+The existing request deadline (24 hours), deduplication (seven days), one-shot
+reply clearing and maintenance apply. `epops_read_document` uses the exact
+pending dispatched request and same grant/client, subscription, bot and owner
+checks as photos before and between provider calls and before returning.
+Verify actual size, matching file identity, validated fixed Telegram relative
+path and response type. Reject redirects, malformed/oversize responses and
+revocation; return inert UTF-8 text where supported, otherwise an embedded MCP
+resource with opaque non-downloadable URI and bounded base64 bytes. Filename
+and MIME are metadata, not trusted execution instructions. No public URL,
+file write, extraction, execution or retained document bytes. Verify actual
+host resource handling with synthetic files before claiming binary delivery.
+Legacy per-capability configuration keeps document and Markdown disabled.
+Rollback preserves the existing queue/cleanup and merely disables new reads.
 
 ### Configuration compatibility
 
