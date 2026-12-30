@@ -24,8 +24,9 @@ a ChatGPT account, a model or access to anyone else's bot.
   the Telegram private-chat update is supported.
 - Personal notifications from the connected Dot, with optional safe Markdown
   for replies and notifications in unified real mode.
-- Protected inbound documents up to 1 MiB in unified real mode; exact request
-  access, no public file URLs and no persistent file bytes.
+- Protected inbound documents up to 15 MiB in unified real mode; exact request
+  access, no public file URLs and no persistent file bytes. Direct UTF-8 text
+  is limited to 1 MiB; larger files use the protected binary resource.
 - Separate owner authorization, encrypted temporary message data, bounded
   retries and duplicate protection.
 

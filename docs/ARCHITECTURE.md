@@ -290,7 +290,7 @@ transient storage failure is not treated as a successful close.
 ### Private owner documents
 
 Unified real transport admits one authenticated owner document with known size
-from 1 byte to 1 MiB, a bounded safe filename and MIME declaration (unknown
+from 1 byte to 15 MiB, a bounded safe filename and MIME declaration (unknown
 metadata has explicit defaults), plus the existing bounded caption. Document
 albums and unsupported metadata produce a labeled fallback, not an attachment
 claim. Seal only Telegram file identity, size and original validated metadata
@@ -301,10 +301,18 @@ reply clearing and maintenance apply. `epops_read_document` uses the exact
 pending dispatched request and same grant/client, subscription, bot and owner
 checks as photos before and between provider calls and before returning.
 Verify actual size, matching file identity, validated fixed Telegram relative
-path and response type. Reject redirects, malformed/oversize responses and
-revocation; return inert UTF-8 text where supported, otherwise an embedded MCP
-resource with opaque non-downloadable URI, generic binary MIME and bounded
-base64 bytes. The separately displayed declaration preserves the original type. Filename
+path and response type. Preallocate only the exact validated file size, copy
+streamed chunks once and cancel on overflow or truncation. Reject redirects,
+malformed/oversize responses and revocation. Return inert UTF-8 text only for
+supported files at most 1 MiB; larger files and other binary content use an
+embedded MCP resource with opaque non-downloadable URI and generic binary MIME.
+Serialize its base64 string in aligned bounded chunks after the complete file
+and final authorization are verified; never expose a partial successful JSON
+result. One large document read per Worker instance holds a resource-only
+admission until stream completion, cancellation or bounded 60-second stream
+deadline (also bounded by the request expiry). Existing provider deadlines and
+all grant/owner checks remain unchanged. No durable admission or additional
+request scope. The separately displayed declaration preserves the original type. Filename
 and MIME are metadata, not trusted execution instructions. No public URL,
 file write, extraction, execution or retained document bytes. Verify actual
 host resource handling with synthetic files before claiming binary delivery.

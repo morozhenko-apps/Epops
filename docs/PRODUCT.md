@@ -9,7 +9,7 @@ Keep the service usable while the owner's computer is off.
 The 0.3.0 self-hosted pre-alpha source supports private text and replies with
 bounded same-chat context, single photos, bounded multi-photo albums,
 informational owner reactions, personal outbound notifications, protected inbound
-documents up to 1 MiB and optional single-message Markdown. New document and
+documents up to 15 MiB and optional single-message Markdown. New document and
 Markdown paths have isolated source acceptance; live Telegram and Dot host
 handling still require verification. Existing text, photo, album and
 notification paths are verified on one personal deployment; reaction receipt
@@ -34,7 +34,7 @@ Planned, not released or date commitments:
   Telegram deployment; unsupported syntax remains literal.
 - Guided fresh-account setup, connection renewal, restart recovery,
   installation, updates and retirement.
-- Verify inbound private documents (including text logs) within the 1 MiB
+- Verify inbound private documents (including text logs) within the 15 MiB
   limit and authenticated request lifetime. Binary host support needs direct
   synthetic acceptance; review outbound files separately before enabling them.
 - Evaluate voice and video separately, then pending-task actions and
