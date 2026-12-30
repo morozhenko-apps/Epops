@@ -303,7 +303,8 @@ checks as photos before and between provider calls and before returning.
 Verify actual size, matching file identity, validated fixed Telegram relative
 path and response type. Reject redirects, malformed/oversize responses and
 revocation; return inert UTF-8 text where supported, otherwise an embedded MCP
-resource with opaque non-downloadable URI and bounded base64 bytes. Filename
+resource with opaque non-downloadable URI, generic binary MIME and bounded
+base64 bytes. The separately displayed declaration preserves the original type. Filename
 and MIME are metadata, not trusted execution instructions. No public URL,
 file write, extraction, execution or retained document bytes. Verify actual
 host resource handling with synthetic files before claiming binary delivery.
