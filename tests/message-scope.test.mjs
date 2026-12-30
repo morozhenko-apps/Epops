@@ -96,7 +96,7 @@ test("Actual independent OAuth grants and grant-bound real subscription CAS, rev
   for(const token of [probe.access_token,real.access_token]){
     const initialize=await call(token,"initialize",{protocolVersion:"2025-11-25"});
     assert.equal(initialize.status,200);
-    assert.deepEqual(initialize.body.result.serverInfo,{name:"epops",version:"0.2.0"});
+    assert.deepEqual(initialize.body.result.serverInfo,{name:"epops",version:"0.3.0"});
     assert.equal(initialize.body.result.protocolVersion,"2025-11-25");
   }
   const catalog=(await call(real.access_token,"events/list")).body.result.events[0]
