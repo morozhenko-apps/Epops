@@ -1,5 +1,5 @@
-import {DOCUMENT_TOOL} from "./document-contract.ts"
-import {fetchPrivateDocument} from "./real-document.ts"
+import {DOCUMENT_TOOL,DOCUMENT_TEXT_MAX_BYTES} from "./document-contract.ts"
+import {fetchPrivateDocument,documentResponse,type DocumentAdmission} from "./real-document.ts"
 import {renderTelegramText} from "./telegram-markdown.ts"
 import {realFeatureEnabled} from "./real-features.ts"
 import {albumTags,appendAlbum,closeAlbum,dueAlbumGroup,sweepAlbums,wakeAlbum} from "./real-album-store.ts"
@@ -191,18 +191,24 @@ export async function readPrivatePhoto(env:RealRuntimeSettings,grant:MessageGran
 }
 
 /** Private document data uses the same opaque request controls as photos. */
-export async function readPrivateDocument(env:RealRuntimeSettings,grant:MessageGrant,p:any,now=Date.now){
-  const config=configured(env),args=p?.arguments,rejected=()=>toolResult(false,"Document unavailable. Use the caption if present.")
+export async function readPrivateDocument(env:RealRuntimeSettings,grant:MessageGrant,p:any,base:{id:unknown,jsonrpc:string},admission:DocumentAdmission,now=Date.now){
+  const config=configured(env),args=p?.arguments,rejected=(text="Document unavailable. Use the caption if present.")=>Response.json({...base,result:toolResult(false,text)},{headers:{"Cache-Control":"no-store"}})
   if(!config||!realFeatureEnabled(env,"document")||p?.name!==DOCUMENT_TOOL||!args||Object.keys(args).length!==1||typeof args.request_id!=="string")return rejected()
+  let release=()=>{},transferred=false
   try{
     const sub=await readAuthorizedRealSubscription(env,now())
     if(!sub||!sameGrant(grant,sub.grant))return rejected()
     const snapshot=await readRealDocumentMetadata({db:env.DB,key:await realStorageKey(env)},args.request_id,grant,now())
     if(!snapshot||snapshot.ownerId!==config.ownerId||snapshot.botId!==config.botId)return rejected()
+    if(snapshot.metadata.bytes>DOCUMENT_TEXT_MAX_BYTES){
+      const reserved=admission.acquire();if(!reserved)return rejected("Another large document read is active. Try again after it completes.")
+      release=reserved
+    }
     const authorized=async()=>await stillAuthorizedOwnerSubscription(env,sub,now())&&await stillRealDocumentReadable(env.DB,snapshot,grant,now())
     const content=await fetchPrivateDocument(config,snapshot.metadata,snapshot.requestId,authorized)
-    return content?{isError:false,content}:rejected()
-  }catch{return rejected()}
+    if(!content||now()>=snapshot.expiresAt)return rejected()
+    const response=documentResponse(base,content,release,snapshot.expiresAt,now);transferred=true;return response
+  }catch{return rejected()}finally{if(!transferred)release()}
 }
 
 /** A private one-shot send, independently gated and bound to the exact active

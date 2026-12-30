@@ -1,4 +1,5 @@
-export const DOCUMENT_MAX_BYTES=1024*1024
+export const DOCUMENT_MAX_BYTES=15*1024*1024
+export const DOCUMENT_TEXT_MAX_BYTES=1024*1024
 export const DOCUMENT_TOOL="epops_read_document"
 export type OwnerDocument={fileId:string,fileUniqueId:string,bytes:number,filename:string,mimeType:string}
 const fileId=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,512}$/.test(v)
