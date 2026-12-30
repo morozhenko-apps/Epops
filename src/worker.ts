@@ -1,7 +1,8 @@
+import { DOCUMENT_TOOL } from "./document-contract.ts"
 import { AuthorizationError, OAuthProvider, getOAuthApi, type OAuthProviderOptions, type AuthRequest, type OAuthHelpers } from "@cloudflare/workers-oauth-provider"
 import { rpc, probe, type Settings } from "./transport.ts"
 import {realFeatureEnabled,type RealFeatureSettings} from "./real-features.ts"
-import { telegramIngress, maintainRealMessages, replyRealMessage, readPrivatePhoto, notifyRealOwner } from "./real-runtime.ts"
+import { telegramIngress, maintainRealMessages, replyRealMessage, readPrivatePhoto, readPrivateDocument, notifyRealOwner } from "./real-runtime.ts"
 import { NOTIFY_TOOL } from "./notification-contract.ts"
 import { PHOTO_TOOL } from "./photo-contract.ts"
 import { realRpc } from "./real-subscription.ts"
@@ -99,7 +100,7 @@ async function mcp(req:Request,env:Env,grant?:MessageGrant,clock=Date.now) {
       if(denied)return denied
       return Response.json({...base,result:await notifyRealOwner(env,grant,msg.params,clock)})
     }
-    return Response.json({...base,result:await (grant?(msg.method==="tools/call"?(msg.params?.name===PHOTO_TOOL?readPrivatePhoto(env,grant,msg.params,clock):replyRealMessage(env,grant,msg.params??{},clock)):realRpc(env,grant,msg.method,msg.params??{})):rpc(env,msg.method,msg.params??{}))})
+    return Response.json({...base,result:await (grant?(msg.method==="tools/call"?(msg.params?.name===PHOTO_TOOL?readPrivatePhoto(env,grant,msg.params,clock):msg.params?.name===DOCUMENT_TOOL?readPrivateDocument(env,grant,msg.params,clock):replyRealMessage(env,grant,msg.params??{},clock)):realRpc(env,grant,msg.method,msg.params??{})):rpc(env,msg.method,msg.params??{}))})
   } catch(e) {
     const reason = e instanceof Error ? e.message : ""
     const error = reason==="callback" ? {code:-32015,message:"Callback verification failed",data:{reason:"challenge_failed"}} :

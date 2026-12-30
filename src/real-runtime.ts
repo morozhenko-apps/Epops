@@ -1,3 +1,6 @@
+import {DOCUMENT_TOOL} from "./document-contract.ts"
+import {fetchPrivateDocument} from "./real-document.ts"
+import {renderTelegramText} from "./telegram-markdown.ts"
 import {realFeatureEnabled} from "./real-features.ts"
 import {albumTags,appendAlbum,closeAlbum,dueAlbumGroup,sweepAlbums,wakeAlbum} from "./real-album-store.ts"
 import {reactionTargetTag,sweepReactionReceipts,type ReceiptInput} from "./real-reaction-receipt.ts"
@@ -7,9 +10,9 @@ import {fetchPrivatePhoto} from "./real-photo.ts"
 import {NOTIFY_TOOL,notificationId} from "./notification-contract.ts"
 import {activeNotification,claimNotification,finishNotification,notificationTag,sweepNotifications,type NotificationOutcome} from "./real-notification-store.ts"
 import {PHOTO_TOOL} from "./photo-contract.ts"
-import {readRealPhotoMetadata,stillRealPhotoReadable,activeRealClaim,hasDueRealEvent,claimRealEvent,claimRealReply,enqueueRealMessage,enqueueRealReaction,finishRealEvent,finishRealReply,sweepRealMessages} from "./real-message-store.ts"
+import {readRealPhotoMetadata,stillRealPhotoReadable,readRealDocumentMetadata,stillRealDocumentReadable,activeRealClaim,hasDueRealEvent,claimRealEvent,claimRealReply,enqueueRealMessage,enqueueRealReaction,finishRealEvent,finishRealReply,sweepRealMessages} from "./real-message-store.ts"
 import {readAuthorizedRealSubscription,realStorageKey,stillAuthorizedRealSubscription,stillAuthorizedOwnerSubscription,sweepRealSubscription,type RealSubscriptionSettings,type AuthorizedRealSubscription} from "./real-subscription.ts"
-import {telegramConfig,sendTelegramReplyReceipt,sendTelegramNotificationReceipt,validReplyText,type TelegramConfig} from "./real-telegram.ts"
+import {telegramConfig,sendTelegramReplyReceipt,sendTelegramNotificationReceipt,type TelegramConfig} from "./real-telegram.ts"
 import {eventName,replyName,signingKey,signedDelivery} from "./events.ts"
 import {assertPublicCallbackDns} from "./public-callback-dns.ts"
 import type {MessageGrant} from "./message-scope.ts"
@@ -29,7 +32,7 @@ function configured(env:RealRuntimeSettings):TelegramConfig|null{
 export async function telegramIngress(req:Request,env:RealRuntimeSettings,ctx:ExecutionContext,now=Date.now,wait=waitDue):Promise<Response>{
   const config=configured(env)
   if(!config)return fail(503)
-  const result=await inspectTelegram(req,config.ownerId,config.webhookSecret,realFeatureEnabled(env,"photo"),config.botId,realFeatureEnabled(env,"reaction"),albumsEnabled(env))
+  const result=await inspectTelegram(req,config.ownerId,config.webhookSecret,realFeatureEnabled(env,"photo"),config.botId,realFeatureEnabled(env,"reaction"),albumsEnabled(env),realFeatureEnabled(env,"document"))
   if("status" in result)return fail(result.status)
   if("reaction" in result){
     try{
@@ -117,10 +120,16 @@ const toolResult=(accepted:boolean,text:string)=>({isError:!accepted,content:[{t
 
 /** The trusted caller already verified the real OAuth grant. The exact active
  * subscription and bound request must still match before one Telegram call. */
+function validOutgoingArgs(env:RealRuntimeSettings,args:any,id:string):boolean{
+  if(!args||typeof args!=="object"||Array.isArray(args))return false
+  const hasFormat=Object.prototype.hasOwnProperty.call(args,"format")
+  return Object.keys(args).length===(hasFormat?3:2)&&Object.prototype.hasOwnProperty.call(args,id)&&Object.prototype.hasOwnProperty.call(args,"text")&&
+    (!hasFormat||(realFeatureEnabled(env,"markdown")&&(args.format==="plain"||args.format==="markdown")))&&!!renderTelegramText(args.text,args.format)
+}
 export async function replyRealMessage(env:RealRuntimeSettings,grant:MessageGrant,p:any,now=Date.now){
   const config=configured(env),args=p?.arguments
   if(!config)return toolResult(false,"Real message reply transport is not enabled.")
-  if(p.name!==replyName||!args||Object.keys(args).length!==2||typeof args.request_id!=="string"||!validReplyText(args.text))return toolResult(false,"Request rejected")
+  if(p.name!==replyName||!args||!validOutgoingArgs(env,args,"request_id")||typeof args.request_id!=="string")return toolResult(false,"Request rejected")
   try{
     const sub=await readAuthorizedRealSubscription(env,now())
     if(!sub||!sameGrant(grant,sub.grant))return toolResult(false,"Request rejected")
@@ -132,7 +141,7 @@ export async function replyRealMessage(env:RealRuntimeSettings,grant:MessageGran
       if(await stillAuthorizedOwnerSubscription(env,sub,now())&&
         await activeRealClaim(env.DB,claim.requestId,claim.token,grant,"telegram_sending",now())&&now()<claim.expiresAt)
       {
-        const response=await sendTelegramReplyReceipt(config,claim,args.text)
+        const response=await sendTelegramReplyReceipt(config,claim,args.text,undefined,args.format)
         outcome=response.outcome==="sent"?"replied":response.outcome
         if(response.outcome==="sent"&&realFeatureEnabled(env,"reaction"))
           receipt={tag:await reactionTargetTag(env,config,response.messageId),grant}
@@ -181,16 +190,31 @@ export async function readPrivatePhoto(env:RealRuntimeSettings,grant:MessageGran
   }catch{return toolResult(false,"Photo unavailable. Use the caption if present.")}
 }
 
+/** Private document data uses the same opaque request controls as photos. */
+export async function readPrivateDocument(env:RealRuntimeSettings,grant:MessageGrant,p:any,now=Date.now){
+  const config=configured(env),args=p?.arguments,rejected=()=>toolResult(false,"Document unavailable. Use the caption if present.")
+  if(!config||!realFeatureEnabled(env,"document")||p?.name!==DOCUMENT_TOOL||!args||Object.keys(args).length!==1||typeof args.request_id!=="string")return rejected()
+  try{
+    const sub=await readAuthorizedRealSubscription(env,now())
+    if(!sub||!sameGrant(grant,sub.grant))return rejected()
+    const snapshot=await readRealDocumentMetadata({db:env.DB,key:await realStorageKey(env)},args.request_id,grant,now())
+    if(!snapshot||snapshot.ownerId!==config.ownerId||snapshot.botId!==config.botId)return rejected()
+    const authorized=async()=>await stillAuthorizedOwnerSubscription(env,sub,now())&&await stillRealDocumentReadable(env.DB,snapshot,grant,now())
+    const content=await fetchPrivateDocument(config,snapshot.metadata,snapshot.requestId,authorized)
+    return content?{isError:false,content}:rejected()
+  }catch{return rejected()}
+}
+
 /** A private one-shot send, independently gated and bound to the exact active
  * grant. An ambiguous admission or receipt is never retried automatically. */
 export async function notifyRealOwner(env:RealRuntimeSettings,grant:MessageGrant,p:any,now=Date.now){
   const config=configured(env),args=p?.arguments
-  if(!config||!realFeatureEnabled(env,"notification")||p?.name!==NOTIFY_TOOL||!args||Object.keys(args).length!==2||
-    !notificationId(args.notification_id)||!validReplyText(args.text))return toolResult(false,"Notification rejected")
+  if(!config||!realFeatureEnabled(env,"notification")||p?.name!==NOTIFY_TOOL||!args||!validOutgoingArgs(env,args,"notification_id")||
+    !notificationId(args.notification_id))return toolResult(false,"Notification rejected")
   try{
     const sub=await readAuthorizedRealSubscription(env,now())
     if(!sub||!sameGrant(grant,sub.grant))return toolResult(false,"Notification rejected")
-    const id=args.notification_id,tag=await notificationTag(env,id,args.text,grant,config)
+    const id=args.notification_id,tag=await notificationTag(env,id,args.text,grant,config,args.format)
     if(!await stillAuthorizedOwnerSubscription(env,sub,now()))return toolResult(false,"Notification rejected")
     const claim=await claimNotification(env.DB,id,tag,now())
     switch(claim.status){
@@ -206,7 +230,7 @@ export async function notifyRealOwner(env:RealRuntimeSettings,grant:MessageGrant
     try{
       if(await stillAuthorizedOwnerSubscription(env,sub,now())&&await activeNotification(env.DB,id,claim.token,now()))
       {
-        const response=await sendTelegramNotificationReceipt(config,args.text)
+        const response=await sendTelegramNotificationReceipt(config,args.text,undefined,args.format)
         outcome=response.outcome
         if(response.outcome==="sent"&&realFeatureEnabled(env,"reaction"))
           receipt={tag:await reactionTargetTag(env,config,response.messageId),grant}

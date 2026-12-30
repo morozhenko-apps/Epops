@@ -1,3 +1,4 @@
+import {validOwnerDocument,type OwnerDocument} from "./document-contract.ts"
 import {validAlbumPhotos} from "./album-contract.ts"
 import type { OwnerMessage } from "./ingress.ts"
 import {validOwnerPhoto,type OwnerPhoto} from "./photo-contract.ts"
@@ -35,12 +36,12 @@ const b64=(buffer:ArrayBuffer|Uint8Array)=>{
   return btoa(result)
 }
 const fromB64=(s:string)=>Uint8Array.from(atob(s),x=>x.charCodeAt(0))
-function aad(requestId:string,purpose:"text"|"route"|"media"|"album-member"){return textEncoder.encode("epops:real:v1:"+requestId+":"+purpose)}
-export async function seal(key:CryptoKey,requestId:string,purpose:"text"|"route"|"media"|"album-member",value:string){
+function aad(requestId:string,purpose:"text"|"route"|"media"|"album-member"|"document"){return textEncoder.encode("epops:real:v1:"+requestId+":"+purpose)}
+export async function seal(key:CryptoKey,requestId:string,purpose:"text"|"route"|"media"|"album-member"|"document",value:string){
   const iv=crypto.getRandomValues(new Uint8Array(12))
   return b64(iv)+"."+b64(await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:aad(requestId,purpose)},key,textEncoder.encode(value)))
 }
-export async function open(key:CryptoKey,requestId:string,purpose:"text"|"route"|"media"|"album-member",value:string){
+export async function open(key:CryptoKey,requestId:string,purpose:"text"|"route"|"media"|"album-member"|"document",value:string){
   const parts=value.split(".")
   if(parts.length!==2)throw Error("sealed")
   const iv=fromB64(parts[0]),cipher=fromB64(parts[1])
@@ -59,11 +60,12 @@ export async function enqueueRealMessage(store:Store,input:Incoming,now:number):
   try{
     if(!validTime(now)||!validKey(store.key)||!positiveId(input.botId)||!positiveId(input.ownerId)||
       !safeId(input.message.updateId)||!positiveId(input.message.messageId)||!validText(input.message.text)||
-      (input.message.photo!==undefined&&!validOwnerPhoto(input.message.photo)))return {status:"unconfirmed"}
+      (input.message.photo!==undefined&&!validOwnerPhoto(input.message.photo))||
+      (input.message.document!==undefined&&!validOwnerDocument(input.message.document))||(input.message.photo!==undefined&&input.message.document!==undefined))return {status:"unconfirmed"}
     const requestId=crypto.randomUUID(),eventId=crypto.randomUUID()
     const text=await seal(store.key,requestId,"text",input.message.text)
     const route=await seal(store.key,requestId,"route",JSON.stringify({ownerId:input.ownerId,messageId:input.message.messageId}))
-    const media=input.message.photo?await seal(store.key,requestId,"media",JSON.stringify(input.message.photo)):null
+    const media=input.message.photo?await seal(store.key,requestId,"media",JSON.stringify(input.message.photo)):input.message.document?await seal(store.key,requestId,"document",JSON.stringify(input.message.document)):null
     const result=await store.db.prepare(`INSERT INTO real_messages
       (request_id,event_id,bot_id,update_id,accepted_at_ms,expires_at_ms,purge_at_ms,state,next_attempt_at_ms,sealed_text,sealed_route,sealed_media)
       VALUES (?,?,?,?,?,?,?,'queued',?,?,?,?) ON CONFLICT(bot_id,update_id) DO NOTHING`)
@@ -249,6 +251,24 @@ export async function readRealPhotoMetadata(store:Store,requestId:string,grant:M
 export async function stillRealPhotoReadable(db:D1Database,snapshot:RealPhotoSnapshot,grant:MessageGrant,now:number):Promise<boolean>{
   if(!validUuid(snapshot.requestId)||!validGrant(grant)||!validTime(now)||snapshot.expiresAt<=now)return false
   const row=await db.prepare(`SELECT request_id FROM real_messages WHERE request_id=? AND dispatch_grant_id=? AND dispatch_client_id=? AND sealed_media=? AND ${pendingPhoto}`)
+    .bind(snapshot.requestId,grant.grantId,grant.clientId,snapshot.sealedMedia,now,now).first<{request_id:string}>()
+  return row?.request_id===snapshot.requestId
+}
+
+export type RealDocumentSnapshot={requestId:string,metadata:OwnerDocument,sealedMedia:string,ownerId:number,botId:number,expiresAt:number}
+/** Same pending-media lifetime, but a separate encryption purpose and no album access. */
+export async function readRealDocumentMetadata(store:Store,requestId:string,grant:MessageGrant,now:number):Promise<RealDocumentSnapshot|null>{
+  if(!validUuid(requestId)||!validGrant(grant)||!validTime(now)||!validKey(store.key))return null
+  const row=await store.db.prepare(`SELECT bot_id,expires_at_ms,sealed_media,sealed_route FROM real_messages WHERE request_id=? AND dispatch_grant_id=? AND dispatch_client_id=? AND album=0 AND ${pendingPhoto}`)
+    .bind(requestId,grant.grantId,grant.clientId,now,now).first<{bot_id:number,expires_at_ms:number,sealed_media:string,sealed_route:string}>()
+  if(!row)return null
+  const metadata=JSON.parse(await open(store.key,requestId,"document",row.sealed_media)),route=JSON.parse(await open(store.key,requestId,"route",row.sealed_route))
+  if(!validOwnerDocument(metadata)||!route||Object.keys(route).length!==2||!positiveId(route.ownerId)||!positiveId(route.messageId)||!positiveId(row.bot_id))throw Error("sealed")
+  return {requestId,metadata,sealedMedia:row.sealed_media,ownerId:route.ownerId,botId:row.bot_id,expiresAt:row.expires_at_ms}
+}
+export async function stillRealDocumentReadable(db:D1Database,snapshot:RealDocumentSnapshot,grant:MessageGrant,now:number):Promise<boolean>{
+  if(!validUuid(snapshot.requestId)||!validGrant(grant)||!validTime(now)||snapshot.expiresAt<=now)return false
+  const row=await db.prepare(`SELECT request_id FROM real_messages WHERE request_id=? AND dispatch_grant_id=? AND dispatch_client_id=? AND sealed_media=? AND album=0 AND ${pendingPhoto}`)
     .bind(snapshot.requestId,grant.grantId,grant.clientId,snapshot.sealedMedia,now,now).first<{request_id:string}>()
   return row?.request_id===snapshot.requestId
 }
