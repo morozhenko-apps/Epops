@@ -34,7 +34,7 @@ provide a ChatGPT account or a separate AI model.
 
 ## Current limitations
 
-Version 0.3.0 is pre-alpha. Text, replies, photos, albums, notifications
+Version 1.0.0 is the first major release. Text, replies, photos, albums, notifications
 and private-owner reactions have been verified on one personal deployment.
 Document handling and Markdown formatting have passed isolated tests,
 but still need live verification. Direct text document reading is limited

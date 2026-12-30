@@ -6,7 +6,7 @@ Keep the service usable while the owner's computer is off.
 
 ## Current scope
 
-The 0.3.0 self-hosted pre-alpha source supports private text and replies with
+The 1.0.0 self-hosted release supports private text and replies with
 bounded same-chat context, single photos, bounded multi-photo albums,
 informational owner reactions, personal outbound notifications, protected inbound
 documents up to 15 MiB and optional single-message Markdown. New document and
