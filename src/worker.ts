@@ -1,3 +1,4 @@
+import {createDocumentAdmission,type DocumentAdmission} from "./real-document.ts"
 import { DOCUMENT_TOOL } from "./document-contract.ts"
 import { AuthorizationError, OAuthProvider, getOAuthApi, type OAuthProviderOptions, type AuthRequest, type OAuthHelpers } from "@cloudflare/workers-oauth-provider"
 import { rpc, probe, type Settings } from "./transport.ts"
@@ -87,7 +88,7 @@ async function authorize(req:Request,env:Env) {
   approved.headers.set("Location",redirectTo)
   return new Response(null,{status:302,headers:approved.headers})
 }
-async function mcp(req:Request,env:Env,grant?:MessageGrant,clock=Date.now) {
+async function mcp(req:Request,env:Env,documentAdmission:DocumentAdmission,grant?:MessageGrant,clock=Date.now) {
   if(req.method!=="POST") return fail(405)
   if(!req.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) return fail(415)
   const msg = await req.json<any>()
@@ -100,7 +101,8 @@ async function mcp(req:Request,env:Env,grant?:MessageGrant,clock=Date.now) {
       if(denied)return denied
       return Response.json({...base,result:await notifyRealOwner(env,grant,msg.params,clock)})
     }
-    return Response.json({...base,result:await (grant?(msg.method==="tools/call"?(msg.params?.name===PHOTO_TOOL?readPrivatePhoto(env,grant,msg.params,clock):msg.params?.name===DOCUMENT_TOOL?readPrivateDocument(env,grant,msg.params,clock):replyRealMessage(env,grant,msg.params??{},clock)):realRpc(env,grant,msg.method,msg.params??{})):rpc(env,msg.method,msg.params??{}))})
+    if(grant&&msg.method==="tools/call"&&msg.params?.name===DOCUMENT_TOOL)return await readPrivateDocument(env,grant,msg.params,base,documentAdmission,clock)
+    return Response.json({...base,result:await (grant?(msg.method==="tools/call"?(msg.params?.name===PHOTO_TOOL?readPrivatePhoto(env,grant,msg.params,clock):replyRealMessage(env,grant,msg.params??{},clock)):realRpc(env,grant,msg.method,msg.params??{})):rpc(env,msg.method,msg.params??{}))})
   } catch(e) {
     const reason = e instanceof Error ? e.message : ""
     const error = reason==="callback" ? {code:-32015,message:"Callback verification failed",data:{reason:"challenge_failed"}} :
@@ -109,7 +111,7 @@ async function mcp(req:Request,env:Env,grant?:MessageGrant,clock=Date.now) {
     return Response.json({...base,error})
   }
 }
-function providerOptions(env:Env,clock=Date.now):OAuthProviderOptions<Env>{
+function providerOptions(env:Env,documentAdmission:DocumentAdmission,clock=Date.now):OAuthProviderOptions<Env>{
   return {
     apiRoute:"/api",authorizeEndpoint:"/authorize",tokenEndpoint:"/token",
     clientRegistrationEndpoint:"/register", clientRegistrationTTL:90*24*60*60,
@@ -133,9 +135,9 @@ function providerOptions(env:Env,clock=Date.now):OAuthProviderOptions<Env>{
         if(verified.props.scope!=="message")return fail(403)
         const grant=await verifiedMessageGrant(bindings.OAUTH_PROVIDER,verified.auth,bindings.ORIGIN)
         if(!grant)return fail(403)
-        return mcp(await boundedRequest(request),bindings,grant,clock)
+        return mcp(await boundedRequest(request),bindings,documentAdmission,grant,clock)
   }
-      return mcp(await boundedRequest(request),bindings)
+      return mcp(await boundedRequest(request),bindings,documentAdmission)
     }},
     defaultHandler:{async fetch(request,bindings){
       return new URL(request.url).pathname==="/authorize"?authorize(request,bindings):fail(404)
@@ -143,9 +145,10 @@ function providerOptions(env:Env,clock=Date.now):OAuthProviderOptions<Env>{
   }
 }
 export function createWorker(clock=Date.now,albumWait?:(ms:number)=>Promise<void>){
+  const documentAdmission=createDocumentAdmission()
   return {
   async scheduled(_controller:ScheduledController,env:Env,ctx:ExecutionContext){
-    const helpers=getOAuthApi(providerOptions(env,clock),env)
+    const helpers=getOAuthApi(providerOptions(env,documentAdmission,clock),env)
     ctx.waitUntil(maintainRealMessages({...env,OAUTH_PROVIDER:helpers},clock))
   },
   async fetch(req:Request,env:Env,ctx:ExecutionContext) {
@@ -169,10 +172,10 @@ export function createWorker(clock=Date.now,albumWait?:(ms:number)=>Promise<void
         return row?Response.json(row,{headers:{"Cache-Control":"no-store"}}):fail(404)
       }
       if(url.pathname==="/telegram"){
-        const helpers=getOAuthApi(providerOptions(env,clock),env)
+        const helpers=getOAuthApi(providerOptions(env,documentAdmission,clock),env)
         return telegramIngress(req,{...env,OAUTH_PROVIDER:helpers},ctx,clock,albumWait)
       }
-      const provider=new OAuthProvider<Env>(providerOptions(env,clock))
+      const provider=new OAuthProvider<Env>(providerOptions(env,documentAdmission,clock))
       return await provider.fetch(req,env,ctx)
     } catch(e) {return fail(e instanceof BodyLimitError?413:400)}
   }

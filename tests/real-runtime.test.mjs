@@ -87,6 +87,9 @@ for(const mode of ["legacy","unified"])test("Actual Workerd private ingress, sta
     }}`},external:["cloudflare:workers"],bundle:true,format:"esm",write:false,target:"es2022"})
   const deliveries=[],telegram=[],photoRequests=[],documentRequests=[]
   const documentBytes=Buffer.from("synthetic private log\n")
+  const mib=1024*1024;let largeEntered,largeRelease,holdLarge=false
+  const largeRequests=[]
+  const fixtureStream=size=>{let sent=0;return new ReadableStream({pull(c){if(sent===size){c.close();return}const n=Math.min(size-sent,32771);c.enqueue(new Uint8Array(n).fill(0x5a));sent+=n}})}
   const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC","base64")
   let holdPhoto=false,photoEntered,releasePhoto
   let callbackStatus=200,telegramMode="positive"
@@ -117,6 +120,8 @@ for(const mode of ["legacy","unified"])test("Actual Workerd private ingress, sta
           const payload=await req.json();if(payload.file_id==="fixture_document"){
             documentRequests.push("metadata");return new Response(JSON.stringify({ok:true,result:{file_id:"fixture_document_alias",file_unique_id:"fixture_document_unique",file_path:"documents/fixture.log",file_size:documentBytes.length}}),{headers:{"content-type":"application/json"}})
           }
+          const large=/^fixture_large_(\d+)$/.exec(payload.file_id)
+          if(large){const size=Number(large[1]);largeRequests.push(["metadata",size]);return new Response(JSON.stringify({ok:true,result:{file_id:payload.file_id,file_unique_id:payload.file_id+"_unique",file_path:`documents/large_${size}.bin`,file_size:size}}),{headers:{"content-type":"application/json"}})}
           assert.deepEqual(payload,{file_id:"fixture_file"})
           photoRequests.push("metadata")
           return new Response(JSON.stringify({ok:true,result:{file_id:"fixture_alias",file_unique_id:"fixture_unique",file_path:"photos/fixture.png",file_size:png.length}}),
@@ -130,6 +135,8 @@ for(const mode of ["legacy","unified"])test("Actual Workerd private ingress, sta
         if(u.pathname==="/file/bot"+botToken+"/documents/fixture.log"){
           documentRequests.push("download");return new Response(documentBytes,{headers:{"content-type":"application/octet-stream","content-length":String(documentBytes.length)}})
         }
+        const large= /^\/file\/bot[^/]+\/documents\/large_(\d+)\.bin$/.exec(u.pathname)
+        if(large){const size=Number(large[1]);largeRequests.push(["download",size]);if(holdLarge){largeEntered();await largeRelease.promise}return new Response(fixtureStream(size),{headers:{"content-type":"application/octet-stream","content-length":String(size)}})}
         assert.equal(u.pathname,"/bot"+botToken+"/sendMessage")
         const payload=await req.json()
         if(!payload.reply_parameters){
@@ -408,6 +415,17 @@ for(const mode of ["legacy","unified"])test("Actual Workerd private ingress, sta
     assert.equal((await docIngress(4001,"application/octet-stream")).status,204)
     const binaryRow=(await rows()).find(r=>r.update_id===4001);const binary=(await readDoc(real.access_token,binaryRow.request_id)).body.result
     assert.equal(binary.isError,false);assert.deepEqual(binary.content[1],{type:"resource",resource:{uri:`epops:document:${binaryRow.request_id}`,mimeType:"application/octet-stream",blob:documentBytes.toString("base64")}})
+    const largeIngress=(update_id,size)=>json("/telegram",{update_id,message:{chat:{type:"private",id:ownerId},from:{id:ownerId,is_bot:false},message_id:700+update_id,caption:"synthetic large document",document:{file_id:`fixture_large_${size}`,file_unique_id:`fixture_large_${size}_unique`,file_size:size,file_name:"fixture.log",mime_type:"text/plain"}}},{"X-Telegram-Bot-Api-Secret-Token":secret})
+    const largeIds=[];for(const [offset,size] of [5*mib,10*mib,15*mib].entries()){assert.equal((await largeIngress(4010+offset,size)).status,204);const row=(await rows()).find(r=>r.update_id===4010+offset);assert.ok(row.sealed_media);largeIds.push(row.request_id)}
+    const verifyLarge=(result,size)=>{assert.equal(result.body.result.isError,false);const resource=result.body.result.content[1].resource;assert.equal(resource.mimeType,"application/octet-stream");assert.equal(resource.blob.length,4*Math.ceil(size/3));const data=Buffer.from(resource.blob,"base64");assert.equal(data.length,size);assert.equal(createHash("sha256").update(data).digest("hex"),createHash("sha256").update(Buffer.alloc(size,0x5a)).digest("hex"))}
+    holdLarge=true;const enteredLarge=new Promise(resolve=>largeEntered=resolve);let resumeLarge;largeRelease={promise:new Promise(resolve=>resumeLarge=resolve)}
+    const firstLarge=readDoc(real.access_token,largeIds[0]);await Promise.race([enteredLarge,firstLarge.then(()=>{throw Error("Large document did not reach isolated provider")})])
+    try{const before=largeRequests.length;const busy=await readDoc(real.access_token,largeIds[1]);assert.equal(busy.body.result.isError,true);assert.ok(busy.body.result.content[0].text.includes("active"));assert.equal(largeRequests.length,before)}finally{holdLarge=false;resumeLarge()}
+    verifyLarge(await firstLarge,5*mib)
+    verifyLarge(await readDoc(real.access_token,largeIds[1]),10*mib)
+    verifyLarge(await readDoc(real.access_token,largeIds[2]),15*mib)
+    assert.deepEqual(largeRequests,[["metadata",5*mib],["download",5*mib],["metadata",10*mib],["download",10*mib],["metadata",15*mib],["download",15*mib]])
+    assert.equal((await largeIngress(4013,15*mib+1)).status,204);assert.equal((await rows()).find(r=>r.update_id===4013).sealed_media,null)
     assert.equal((await notify(real.access_token,noteId,"synthetic notice",{format:"markdown"})).body.result.isError,true);assert.equal((await notify(real.access_token,noteId,"synthetic notice",{format:"plain"})).body.result.isError,false)
   }else{assert.equal(deliveries.length,documentBefore);assert.ok(!(await rows()).some(r=>r.update_id===4000))}
   const entered=new Promise(resolve=>photoEntered=resolve)
@@ -429,7 +447,7 @@ for(const mode of ["legacy","unified"])test("Actual Workerd private ingress, sta
   await advance(24*60*60*1000);await tick()
   const expired=(await rows())[5];assert.equal(expired.state,"expired");assert.equal(expired.sealed_text,null);assert.equal(expired.sealed_route,null)
   assert.equal((await rows())[4].sealed_media,null)
-  if(mode==="unified")assert.equal((await rows()).find(r=>r.update_id===4001).sealed_media,null)
+  if(mode==="unified")for(const id of [4001,4010,4011,4012])assert.equal((await rows()).find(r=>r.update_id===id).sealed_media,null)
   assert.equal(await db.prepare("SELECT * FROM real_subscription").first(),null)
   await advance(7*24*60*60*1000);await tick();assert.equal((await rows()).length,0)
   assert.equal((await db.prepare("SELECT count(*) AS n FROM probes").first()).n,0)
