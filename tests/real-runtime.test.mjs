@@ -85,7 +85,8 @@ for(const mode of ["legacy","unified"])test("Actual Workerd private ingress, sta
       }
       return worker.fetch(req,env,ctx)
     }}`},external:["cloudflare:workers"],bundle:true,format:"esm",write:false,target:"es2022"})
-  const deliveries=[],telegram=[],photoRequests=[]
+  const deliveries=[],telegram=[],photoRequests=[],documentRequests=[]
+  const documentBytes=Buffer.from("synthetic private log\n")
   const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC","base64")
   let holdPhoto=false,photoEntered,releasePhoto
   let callbackStatus=200,telegramMode="positive"
@@ -113,7 +114,10 @@ for(const mode of ["legacy","unified"])test("Actual Workerd private ingress, sta
       }
       if(u.origin==="https://api.telegram.org"){
         if(u.pathname==="/bot"+botToken+"/getFile"){
-          const payload=await req.json();assert.deepEqual(payload,{file_id:"fixture_file"})
+          const payload=await req.json();if(payload.file_id==="fixture_document"){
+            documentRequests.push("metadata");return new Response(JSON.stringify({ok:true,result:{file_id:"fixture_document_alias",file_unique_id:"fixture_document_unique",file_path:"documents/fixture.log",file_size:documentBytes.length}}),{headers:{"content-type":"application/json"}})
+          }
+          assert.deepEqual(payload,{file_id:"fixture_file"})
           photoRequests.push("metadata")
           return new Response(JSON.stringify({ok:true,result:{file_id:"fixture_alias",file_unique_id:"fixture_unique",file_path:"photos/fixture.png",file_size:png.length}}),
             {headers:{"content-type":"application/json"}})
@@ -122,6 +126,9 @@ for(const mode of ["legacy","unified"])test("Actual Workerd private ingress, sta
           photoRequests.push("download")
           if(holdPhoto){photoEntered();await releasePhoto.promise}
           return new Response(png,{headers:{"content-type":"image/png","content-length":String(png.length)}})
+        }
+        if(u.pathname==="/file/bot"+botToken+"/documents/fixture.log"){
+          documentRequests.push("download");return new Response(documentBytes,{headers:{"content-type":"application/octet-stream","content-length":String(documentBytes.length)}})
         }
         assert.equal(u.pathname,"/bot"+botToken+"/sendMessage")
         const payload=await req.json()
@@ -135,7 +142,7 @@ for(const mode of ["legacy","unified"])test("Actual Workerd private ingress, sta
         }
         telegram.push(payload)
         assert.equal(payload.chat_id,ownerId);assert.equal(payload.reply_parameters.allow_sending_without_reply,false)
-        assert.deepEqual(Object.keys(payload).sort(),["chat_id","reply_parameters","text"])
+        assert.deepEqual(Object.keys(payload).sort(),payload.entities?["chat_id","entities","reply_parameters","text"]:["chat_id","reply_parameters","text"])
         if(telegramMode==="unknown")return Response.json(telegramReceipt({ownerId:1,messageId:payload.reply_parameters.message_id}))
         if(telegramMode==="failed")return Response.json({ok:false,error_code:429},{status:429})
         return Response.json({...telegramReceipt({ownerId,messageId:payload.reply_parameters.message_id}),result:{...telegramReceipt({ownerId,messageId:payload.reply_parameters.message_id}).result,message_id:99+telegram.length}})
@@ -381,6 +388,28 @@ for(const mode of ["legacy","unified"])test("Actual Workerd private ingress, sta
     assert.equal(afterRenewal.id,beforeRenewal.id);assert.notEqual(afterRenewal.sealed,beforeRenewal.sealed)
   }finally{allowRenewalPhoto()}
   assert.equal((await renewalRead).body.result.isError,false)
+  // Document feature is unified-only and never mounts in probe or legacy catalogs.
+  const tools=(await call(real.access_token,"tools/list")).body.result.tools
+  assert.equal(tools.some(x=>x.name==="epops_read_document"),mode==="unified")
+  assert.equal(!!tools.find(x=>x.name==="epops_reply").inputSchema.properties.format,mode==="unified")
+  assert.ok(!(await call(probe.access_token,"tools/list")).body.result.tools.some(x=>x.name==="epops_read_document"))
+  const docIngress=(update_id,mime_type="text/plain")=>json("/telegram",{update_id,message:{chat:{type:"private",id:ownerId},from:{id:ownerId,is_bot:false},message_id:700+update_id,caption:"synthetic document caption",document:{file_id:"fixture_document",file_unique_id:"fixture_document_unique",file_size:documentBytes.length,file_name:mime_type==="application/octet-stream"?"fixture.bin":"fixture.log",mime_type}}},{"X-Telegram-Bot-Api-Secret-Token":secret})
+  const readDoc=(token,request_id)=>call(token,"tools/call",{name:"epops_read_document",arguments:{request_id}})
+  const documentBefore=deliveries.length
+  assert.equal((await docIngress(4000)).status,204)
+  if(mode==="unified"){
+    const row=(await rows()).find(r=>r.update_id===4000);assert.ok(row.sealed_media&&!row.sealed_media.includes("fixture_document"));assert.ok(deliveries.at(-1).data.text.includes("synthetic document caption"));assert.ok(!deliveries.at(-1).data.text.includes("fixture_document_unique"));assert.deepEqual(Object.keys(deliveries.at(-1).data).sort(),["request_id","text"])
+    assert.ok((await readDoc(probe.access_token,row.request_id)).body.error);assert.equal((await readDoc(other.access_token,row.request_id)).body.result.isError,true)
+    assert.equal((await readDoc(real.access_token,pendingPhoto.request_id)).body.result.isError,true);assert.equal((await readPhoto(real.access_token,row.request_id)).body.result.isError,true);assert.equal(documentRequests.length,0)
+    const result=(await readDoc(real.access_token,row.request_id)).body.result;assert.equal(result.isError,false);assert.equal(result.content[1].text,documentBytes.toString());assert.deepEqual(documentRequests,["metadata","download"])
+    assert.equal((await docIngress(4000)).status,204);assert.equal(deliveries.length,documentBefore+1)
+    const formatted=await call(real.access_token,"tools/call",{name:"epops_reply",arguments:{request_id:row.request_id,text:"**understood**",format:"markdown"}});assert.equal(formatted.body.result.isError,false);assert.equal(telegram.at(-1).text,"understood");assert.deepEqual(telegram.at(-1).entities,[{type:"bold",offset:0,length:10}]);assert.equal((await rows()).find(r=>r.update_id===4000).sealed_media,null)
+    assert.equal((await readDoc(real.access_token,row.request_id)).body.result.isError,true);assert.equal(documentRequests.length,2)
+    assert.equal((await docIngress(4001,"application/octet-stream")).status,204)
+    const binaryRow=(await rows()).find(r=>r.update_id===4001);const binary=(await readDoc(real.access_token,binaryRow.request_id)).body.result
+    assert.equal(binary.isError,false);assert.deepEqual(binary.content[1],{type:"resource",resource:{uri:`epops:document:${binaryRow.request_id}`,mimeType:"application/octet-stream",blob:documentBytes.toString("base64")}})
+    assert.equal((await notify(real.access_token,noteId,"synthetic notice",{format:"markdown"})).body.result.isError,true);assert.equal((await notify(real.access_token,noteId,"synthetic notice",{format:"plain"})).body.result.isError,false)
+  }else{assert.equal(deliveries.length,documentBefore);assert.ok(!(await rows()).some(r=>r.update_id===4000))}
   const entered=new Promise(resolve=>photoEntered=resolve)
   let resume;releasePhoto={promise:new Promise(resolve=>resume=resolve)}
   const pendingRead=readPhoto(real.access_token,pendingPhoto.request_id)
@@ -400,6 +429,7 @@ for(const mode of ["legacy","unified"])test("Actual Workerd private ingress, sta
   await advance(24*60*60*1000);await tick()
   const expired=(await rows())[5];assert.equal(expired.state,"expired");assert.equal(expired.sealed_text,null);assert.equal(expired.sealed_route,null)
   assert.equal((await rows())[4].sealed_media,null)
+  if(mode==="unified")assert.equal((await rows()).find(r=>r.update_id===4001).sealed_media,null)
   assert.equal(await db.prepare("SELECT * FROM real_subscription").first(),null)
   await advance(7*24*60*60*1000);await tick();assert.equal((await rows()).length,0)
   assert.equal((await db.prepare("SELECT count(*) AS n FROM probes").first()).n,0)

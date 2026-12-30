@@ -1,3 +1,4 @@
+import {renderTelegramText,validPlainText,type TelegramText} from "./telegram-markdown.ts"
 import {boundedBody} from "./bounded-body.ts"
 export type TelegramConfig={token:string,botId:number,ownerId:number,webhookSecret:string}
 export type TelegramOutcome="replied"|"failed"|"unknown"
@@ -12,7 +13,7 @@ export function telegramConfig(env:ConfigEnv):TelegramConfig|null{
   const botId=Number(token.split(":")[0]),ownerId=Number(owner)
   return safePositive(botId)&&safePositive(ownerId)?{token,botId,ownerId,webhookSecret:secret}:null
 }
-export const validReplyText=(text:unknown):text is string=>typeof text==="string"&&!!text.trim()&&[...text].length<=4096
+export const validReplyText=validPlainText
 
 /** The sole native Telegram sender. Caller owns durable claim and authorization.
  * Any ambiguous response is unknown, never automatically retried. */
@@ -20,23 +21,25 @@ export async function sendTelegramReply(config:TelegramConfig,route:Route,text:s
   const receipt=await sendTelegramReplyReceipt(config,route,text,send)
   return receipt.outcome==="sent"?"replied":receipt.outcome
 }
-export async function sendTelegramReplyReceipt(config:TelegramConfig,route:Route,text:string,send:typeof fetch=fetch):Promise<TelegramReceipt>{
-  if(route.botId!==config.botId||route.ownerId!==config.ownerId||!safePositive(route.messageId)||!validReplyText(text)||
+export async function sendTelegramReplyReceipt(config:TelegramConfig,route:Route,text:string,send:typeof fetch=fetch,format:unknown=undefined):Promise<TelegramReceipt>{
+  const rendered=renderTelegramText(text,format)
+  if(route.botId!==config.botId||route.ownerId!==config.ownerId||!safePositive(route.messageId)||!rendered||
     telegramConfig({TELEGRAM_BOT_TOKEN:config.token,TELEGRAM_OWNER_ID:String(config.ownerId),TELEGRAM_WEBHOOK_SECRET:config.webhookSecret})?.botId!==config.botId)return {outcome:"failed"}
-  return sendPrivateText(config,text,route.messageId,send)
+  return sendPrivateText(config,rendered,route.messageId,send)
 }
 export async function sendTelegramNotification(config:TelegramConfig,text:string,send:typeof fetch=fetch):Promise<"sent"|"failed"|"unknown">{
   return (await sendTelegramNotificationReceipt(config,text,send)).outcome
 }
-export async function sendTelegramNotificationReceipt(config:TelegramConfig,text:string,send:typeof fetch=fetch):Promise<TelegramReceipt>{
-  if(!validReplyText(text)||telegramConfig({TELEGRAM_BOT_TOKEN:config.token,TELEGRAM_OWNER_ID:String(config.ownerId),TELEGRAM_WEBHOOK_SECRET:config.webhookSecret})?.botId!==config.botId)return {outcome:"failed"}
-  return sendPrivateText(config,text,undefined,send)
+export async function sendTelegramNotificationReceipt(config:TelegramConfig,text:string,send:typeof fetch=fetch,format:unknown=undefined):Promise<TelegramReceipt>{
+  const rendered=renderTelegramText(text,format)
+  if(!rendered||telegramConfig({TELEGRAM_BOT_TOKEN:config.token,TELEGRAM_OWNER_ID:String(config.ownerId),TELEGRAM_WEBHOOK_SECRET:config.webhookSecret})?.botId!==config.botId)return {outcome:"failed"}
+  return sendPrivateText(config,rendered,undefined,send)
 }
-async function sendPrivateText(config:TelegramConfig,text:string,messageId:number|undefined,send:typeof fetch):Promise<TelegramReceipt>{
+async function sendPrivateText(config:TelegramConfig,rendered:TelegramText,messageId:number|undefined,send:typeof fetch):Promise<TelegramReceipt>{
   try{
     const response=await send("https://api.telegram.org/bot"+config.token+"/sendMessage",{
       method:"POST",headers:{"Content-Type":"application/json"},redirect:"manual",signal:AbortSignal.timeout(8000),
-      body:JSON.stringify({chat_id:config.ownerId,text,...(messageId===undefined?{}:{reply_parameters:{message_id:messageId,allow_sending_without_reply:false}})})
+      body:JSON.stringify({chat_id:config.ownerId,...rendered,...(messageId===undefined?{}:{reply_parameters:{message_id:messageId,allow_sending_without_reply:false}})})
     })
     if(response.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json"){
       await response.body?.cancel();return {outcome:"unknown"}

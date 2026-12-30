@@ -8,14 +8,14 @@ export type NotificationOutcome="sent"|"failed"|"unknown"
 type Receipt={state:"sending"|NotificationOutcome,content_tag:string}
 const bytes=(s:string)=>new TextEncoder().encode(s)
 const leaseMs=60000,retentionMs=7*24*60*60*1000
-export async function notificationTag(env:RealSubscriptionSettings,id:string,text:string,grant:MessageGrant,config:TelegramConfig){
+export async function notificationTag(env:RealSubscriptionSettings,id:string,text:string,grant:MessageGrant,config:TelegramConfig,format:unknown=undefined){
   // Validate exactly the existing distinct canonical storage secret, but never
   // reuse its AES key as a MAC key. Derive a separate nonextractable key.
   await realStorageKey(env)
   const raw=Uint8Array.from(atob(env.REAL_STORAGE_KEY!),c=>c.charCodeAt(0))
   const material=await crypto.subtle.importKey("raw",raw,"HKDF",false,["deriveKey"])
   const key=await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:bytes("epops:private-notification:v1"),info:bytes("notification-content-tag")},material,{name:"HMAC",hash:"SHA-256"},false,["sign"])
-  return Array.from(new Uint8Array(await crypto.subtle.sign("HMAC",key,bytes(JSON.stringify([id,text,grant.grantId,grant.clientId,config.botId,config.ownerId])))),b=>b.toString(16).padStart(2,"0")).join("")
+  return Array.from(new Uint8Array(await crypto.subtle.sign("HMAC",key,bytes(JSON.stringify([id,text,grant.grantId,grant.clientId,config.botId,config.ownerId,...(format==="markdown"?["markdown"]:[])])))),b=>b.toString(16).padStart(2,"0")).join("")
 }
 function checked(result:D1Result<unknown>){if(result.success!==true||![0,1].includes(result.meta.changes))throw Error("store");return result.meta.changes===1}
 export async function claimNotification(db:D1Database,id:string,tag:string,now:number){

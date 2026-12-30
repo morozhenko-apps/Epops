@@ -27,15 +27,13 @@ Planned, not released or date commitments:
 
 - Improve truthful, owner-visible message-delivery status, without
   confusing transport receipts with completed tasks.
-- Improve readable responses, Markdown and copyable code where Telegram
-  supports them safely.
+- Verify readable single-message Markdown and copyable code in the actual
+  Telegram deployment; unsupported syntax remains literal.
 - Guided fresh-account setup, connection renewal, restart recovery,
   installation, updates and retirement.
-- Prioritize private document and file transfer next, starting with owner-sent
-  Telegram files (including text logs). Require bounded size and retention,
-  request-scoped authenticated MCP access, preserved filename/type/caption,
-  explicit delivery or rejection status, no public download URLs and no
-  automatic execution. Review outbound file delivery separately before enabling it.
+- Verify inbound private documents (including text logs) within the 1 MiB
+  limit and authenticated request lifetime. Binary host support needs direct
+  synthetic acceptance; review outbound files separately before enabling them.
 - Evaluate voice and video separately, then pending-task actions and
   notification grouping under their own privacy and lifecycle review.
 

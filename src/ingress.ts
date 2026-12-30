@@ -1,14 +1,15 @@
 import {inspectAlbum,type AlbumMember} from "./album-contract.ts"
 import {ownerReaction,type OwnerReaction} from "./reaction-contract.ts"
-import {renderIncomingText} from "./reply-context.ts"
+import {renderIncomingText,validIncomingText} from "./reply-context.ts"
 import {photoText,selectPhoto,type OwnerPhoto} from "./photo-contract.ts"
-export type OwnerMessage = { updateId: number, messageId: number, text: string, photo?:OwnerPhoto }
+import {documentText,selectDocument,type OwnerDocument} from "./document-contract.ts"
+export type OwnerMessage = { updateId: number, messageId: number, text: string, photo?:OwnerPhoto, document?:OwnerDocument }
 type Result = { status: 400 | 403 | 405 | 413 | 503 | 204 } | { message: OwnerMessage } | { reaction: OwnerReaction } | { album: AlbumMember }
 export const MAX_BYTES = 1024 * 1024
 
 // A message is a candidate for durable enqueue. Only the caller may acknowledge it.
 export async function inspectTelegram(
-  request: Request, owner: number, secret: string, photoEnabled=false, botId?:number,reactionEnabled=false,albumEnabled=false
+  request: Request, owner: number, secret: string, photoEnabled=false, botId?:number,reactionEnabled=false,albumEnabled=false,documentEnabled=false
 ): Promise<Result> {
   if (request.method !== "POST") return { status: 405 }
   if (!Number.isSafeInteger(owner) || owner <= 0 ||
@@ -56,6 +57,13 @@ export async function inspectTelegram(
       const text=renderIncomingText(photoText(caption,photo?"attached":m.media_group_id!==undefined?"album":"unsupported"),m,owner,botId)
       if(text===null)return {status:400}
       return {message:{updateId:update.update_id,messageId:m.message_id,text,...(photo?{photo}:{})}}
+    }
+    if(documentEnabled&&m.document!==undefined){
+      if(m.caption!==undefined&&(typeof m.caption!=="string"||[...m.caption].length>1024)||!Number.isSafeInteger(m.message_id)||m.message_id<=0)return {status:400}
+      const document=m.media_group_id===undefined?selectDocument(m.document):null
+      const context=renderIncomingText(m.caption?.trim()?m.caption:"No caption.",m,owner,botId)
+      const text=context===null?null:documentText("",document)+"\nCaption/context (JSON string): "+JSON.stringify(context)
+      return text===null||!validIncomingText(text)?{status:400}:{message:{updateId:update.update_id,messageId:m.message_id,text,...(document?{document}:{})}}
     }
     if(typeof m.text!=="string"||!m.text.trim())return {status:204}
     if (!Number.isSafeInteger(m.message_id) || m.message_id <= 0)
