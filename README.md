@@ -22,15 +22,19 @@ a ChatGPT account, a model or access to anyone else's bot.
   an authenticated indexed tool rather than shared as public links.
 - Informational owner reactions to confirmed outbound messages, where
   the Telegram private-chat update is supported.
-- Personal plain-text notifications from the connected Dot.
+- Personal notifications from the connected Dot, with optional safe Markdown
+  for replies and notifications in unified real mode.
+- Protected inbound documents up to 1 MiB in unified real mode; exact request
+  access, no public file URLs and no persistent file bytes.
 - Separate owner authorization, encrypted temporary message data, bounded
   retries and duplicate protection.
 
-The 0.2.0 source includes these capabilities. Live text, reply context,
-photo, album, notification and private-owner reaction paths have been
-verified on one personal deployment. The project is still pre-alpha:
+The 0.3.0 source includes these capabilities. Document and Markdown paths
+have passed isolated tests; their actual Telegram and Dot host behavior is
+not yet verified. Live text, reply context, photo, album, notification and
+private-owner reaction paths have been verified on one personal deployment. The project is still pre-alpha:
 installation on a fresh independent account and all recovery scenarios
-have not been verified live. Group chats, voice, video and other
+have not been verified live. Group chats, voice, video, outbound files and other
 attachments are not supported as full media flows. Account access, event-triggered tasks, tool approvals
 and provider usage limits must be checked for your own deployment.
 
